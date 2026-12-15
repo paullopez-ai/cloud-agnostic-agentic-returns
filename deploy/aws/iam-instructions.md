@@ -134,7 +134,7 @@ aws bedrock list-foundation-models --region us-east-1 --profile returns-agent \
 # 3. Model access is real, not just permitted. This is a billable call that costs well
 #    under a cent. Note the mandatory "us." prefix (explained below).
 aws bedrock-runtime invoke-model --region us-east-1 --profile returns-agent \
-  --model-id us.anthropic.claude-sonnet-4-5-20250929-v1:0 \
+  --model-id us.anthropic.claude-sonnet-5-5 \
   --body '{"anthropic_version":"bedrock-2023-05-31","max_tokens":10,"messages":[{"role":"user","content":"say ok"}]}' \
   --cli-binary-format raw-in-base64-out \
   /dev/stdout
@@ -155,8 +155,8 @@ aws bedrock-runtime invoke-model --region us-east-1 --profile returns-agent \
 | `Could not connect to the endpoint URL` | Wrong region | Pass `--region` explicitly |
 
 > ⚠️ **The `us.` inference-profile prefix is required.** `list-foundation-models` lists
-> `anthropic.claude-sonnet-4-5-20250929-v1:0`, but you can't invoke it directly. Only
-> `us.anthropic.claude-sonnet-4-5-20250929-v1:0` works. `core/providers.py`'s `BedrockProvider`
+> `anthropic.claude-sonnet-5-5`, but you can't invoke it directly. Only
+> `us.anthropic.claude-sonnet-5-5` works. `core/providers.py`'s `BedrockProvider`
 > accounts for this. The prefix means a *cross-region* inference profile: requests may be served
 > from any US region. Keep that in mind if data residency matters to you.
 

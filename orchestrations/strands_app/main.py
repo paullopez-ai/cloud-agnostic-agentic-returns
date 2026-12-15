@@ -99,10 +99,12 @@ def _select_provider_and_model() -> tuple[LLMProvider, object | None]:
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if api_key:
-        model_id = "claude-opus-4-8"
+        # Claude Opus 5.5 (updated 2026-12-14 from Opus 4.8). It always thinks, so
+        # max_tokens=4096 leaves room for thinking plus the JSON answer.
+        model_id = "claude-opus-5-5"
         print(f"[provider] Anthropic-direct ({model_id}) via a real strands.Agent")
         provider = get_provider(
-            ProviderConfig(provider="anthropic", model=model_id, api_key=api_key)
+            ProviderConfig(provider="anthropic", model=model_id, api_key=api_key, max_tokens=4096)
         )
         model = build_anthropic_model(api_key, model_id=model_id)
         return provider, model
@@ -132,13 +134,13 @@ def _bedrock_provider_and_model() -> tuple[LLMProvider, object]:
     # touch it.
     from strands.models import BedrockModel
 
-    model_id = os.environ.get(
-        "BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-    )
+    # Claude Sonnet 5.5 by default; us.anthropic.claude-haiku-5-5 is the cheaper option.
+    model_id = os.environ.get("BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-5-5")
     region = os.environ.get("BEDROCK_REGION", "us-east-1")
     print(f"[provider] Amazon Bedrock ({model_id}, {region}) via a real strands.Agent")
+    # max_tokens=4096 matches aws_lambda.py: room for default thinking plus the answer.
     provider = get_provider(
-        ProviderConfig(provider="bedrock", model=model_id, endpoint=region, max_tokens=1024)
+        ProviderConfig(provider="bedrock", model=model_id, endpoint=region, max_tokens=4096)
     )
     # No credentials passed: boto3's default chain resolves them (AWS_PROFILE etc.).
     model = BedrockModel(model_id=model_id, region_name=region)

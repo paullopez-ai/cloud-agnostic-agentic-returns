@@ -48,7 +48,12 @@ Parameters:
 
   BedrockModelId:
     Type: String
-    Default: us.anthropic.claude-sonnet-4-5-20250929-v1:0
+    # Claude Sonnet 5.5 (updated 2026-12-14 from the deprecated Sonnet 4.5).
+    # Cheaper alternative: us.anthropic.claude-haiku-5-5. Every id used here also
+    # needs an entry in core/providers.py PRICING_PER_1K, or the Lambda refuses
+    # to start (unpriced-model guard).
+    #   IDs: https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy
+    Default: us.anthropic.claude-sonnet-5-5
     Description: >
       MUST carry an inference-profile prefix (us. / eu. / apac.). The bare id is
       returned by ListFoundationModels but CANNOT be invoked — verified live

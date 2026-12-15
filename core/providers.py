@@ -61,7 +61,7 @@ class ProviderConfig(BaseModel):
     """
 
     provider: str                 # "anthropic"|"azure_openai"|"vertex_gemini"|"bedrock"
-    model: str                    # concrete model id, e.g. "claude-opus-4-8"
+    model: str                    # concrete model id, e.g. "claude-opus-5-5"
     api_key: str | None = None    # secret, injected at runtime (mocked in tests)
     endpoint: str | None = None   # Azure/Vertex need an endpoint/region
     max_tokens: int = 1024
@@ -104,7 +104,17 @@ class LLMResult(BaseModel):
 # missing entry never crashes a determination, only under-reports cost.
 PRICING_PER_1K: dict[str, tuple[float, float]] = {
     # model_id: (input_usd_per_1k, output_usd_per_1k)
-    "claude-opus-4-8": (0.015, 0.075),
+    # Anthropic-direct Claude models (list prices, $ per 1M tokens -> per 1K),
+    # updated 2026-12-14. PLEASE CHECK AND CONFIRM against the pricing page before
+    # relying on cost figures: docs: https://platform.claude.com/docs/en/about-claude/pricing
+    #   Opus 5.5   $4 / $20   <- default for langgraph_app and strands_app (Anthropic path)
+    #   Opus 4.8   $5 / $25   (was wrongly $15/$75 here, overstating cost ~3x)
+    #   Sonnet 5.5 $2 / $10
+    #   Haiku 5.5  $0.10 / $0.50 (prompts up to 100K tokens)
+    "claude-opus-5-5": (0.004, 0.020),
+    "claude-opus-4-8": (0.005, 0.025),
+    "claude-sonnet-5-5": (0.002, 0.010),
+    "claude-haiku-5-5": (0.0001, 0.0005),
     "gpt-4o": (0.005, 0.015),
     # Vertex Gemini. NOTE (verified 2026-08-04): `gemini-1.5-pro` is NOT offered in
     # the test project — the available families are 2.5.x and 3.x. It is
@@ -123,9 +133,25 @@ PRICING_PER_1K: dict[str, tuple[float, float]] = {
     # bare id here instead would price every Bedrock call at $0.00 — silently, per
     # the fallback below. Both forms are listed for exactly that reason.
     # Rates from https://aws.amazon.com/bedrock/pricing/ (us-east-1, on-demand,
-    # per 1K tokens). Bedrock and Anthropic's direct API charge the same headline
-    # rates for the same model, which is what makes Day 10's cross-cloud cost
-    # comparison a comparison of ORCHESTRATION efficiency rather than of vendors.
+    # per 1K tokens). Bedrock's headline rates track Anthropic's direct API for
+    # the same model, but REGIONAL (`us.`) inference profiles on Claude 4.5+ carry
+    # a 10% premium over global ones. Keep that in mind in Day 10's cross-cloud
+    # cost comparison: a small, known vendor gap, not an orchestration difference.
+    #
+    # CURRENT GENERATION (updated 2026-12-14): Claude Sonnet 5.5 and Haiku 5.5.
+    # Bedrock IDs from Anthropic's bedrock-runtime model table:
+    #   https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy
+    # Rates are DERIVED, not copied from AWS: Anthropic's list price (Sonnet 5.5
+    # $2/$10, Haiku 5.5 $0.10/$0.50 per 1M tokens) plus the 10% premium Anthropic
+    # documents for REGIONAL (`us.`) inference profiles on Claude 4.5+ models.
+    # Bedrock is partner-priced, so confirm against
+    # https://aws.amazon.com/bedrock/pricing/ before quoting these numbers to anyone.
+    # Haiku 5.5's rate applies to prompts up to 100K tokens; this app's prompts
+    # are a few hundred tokens, so the long-prompt rate never applies here.
+    "us.anthropic.claude-sonnet-5-5": (0.0022, 0.011),
+    "us.anthropic.claude-haiku-5-5": (0.00011, 0.00055),
+    # Previous generation, kept so an existing BEDROCK_MODEL_ID override still
+    # prices. Sonnet 4.5 is DEPRECATED (Anthropic docs) — migrate off it.
     "us.anthropic.claude-sonnet-4-5-20250929-v1:0": (0.003, 0.015),
     "anthropic.claude-sonnet-4-5-20250929-v1:0": (0.003, 0.015),
     "us.anthropic.claude-haiku-4-5-20251001-v1:0": (0.001, 0.005),
@@ -238,6 +264,42 @@ class PermanentProviderError(Exception):
 # 408 (timeout) and 429 (rate limit) are deliberately EXCLUDED — they are 4xx but
 # genuinely worth retrying.
 _PERMANENT_STATUS = {400, 401, 403, 404, 405, 409, 413, 422}
+
+
+def _first_text_block(blocks: list[tuple[str, str | None]], stop_reason: str | None) -> str:
+    """Return the text of the first `text` content block in a Claude reply.
+
+    WHY THIS EXISTS (added 2026-12-14 for Claude Sonnet 5.5 / Haiku 5.5). Both
+    providers used to read `content[0]`. That held while models answered with a
+    single text block, but current Claude models run adaptive thinking BY
+    DEFAULT, so the reply usually starts with a `thinking` block (empty text,
+    because thinking display defaults to "omitted") and the answer comes after
+    it. Reading block 0 would raise KeyError on Bedrock and return an empty
+    string on Anthropic-direct.
+
+    `blocks` is (type, text) pairs, so one helper serves both the SDK's objects
+    and Bedrock's raw JSON. A block with no type is treated as text, which keeps
+    older fakes and older SDK shapes working.
+
+    If no text block exists the call is unusable, and retrying the identical
+    request will not change that, so it raises PermanentProviderError naming the
+    stop_reason:
+      - "max_tokens": thinking used up the token budget before the answer.
+        Raise ProviderConfig.max_tokens.
+      - "refusal": the model's safety classifier declined the request.
+    BUSINESS CONSEQUENCE: no confidence score means no determination is made
+    for this request. That is the correct failure — the alternative would be
+    routing on a confidence value that was never produced.
+      docs: https://platform.claude.com/docs/en/build-with-claude/thinking
+    """
+    for block_type, text in blocks:
+        if block_type == "text" and text is not None:
+            return text
+    raise PermanentProviderError(
+        f"Claude reply contained no text block (stop_reason={stop_reason!r}). "
+        "If 'max_tokens', thinking used the whole budget: raise max_tokens. "
+        "If 'refusal', the model declined the request."
+    )
 
 
 def _strip_json_fences(text: str) -> str:
@@ -417,10 +479,18 @@ class AnthropicProvider(BaseLLMProvider):
         "`temperature` is deprecated for this model" for ANY value, including the
         default. Newer Claude generations follow suit, so we match on the family
         prefix rather than listing exact ids that will keep changing.
+
+        ALLOWLIST, NOT DENYLIST (changed 2026-12-14). This used to deny only the
+        Opus families, which would have sent `temperature` to Claude Sonnet 5.5
+        and Haiku 5.5 — both reject non-default sampling values with a 400. Every
+        Claude generation since Opus 4.7 has dropped sampling control, so the safe
+        default for an UNKNOWN (i.e. newer) model is to omit it. Only the older
+        families that still honour it are allowed through. Omitting is never
+        wrong: an absent key means "model default".
           docs: https://docs.anthropic.com/en/api/messages
         """
         m = model.lower()
-        return not (m.startswith("claude-opus-4") or m.startswith("claude-opus-5"))
+        return m.startswith(("claude-3", "claude-sonnet-4", "claude-haiku-4"))
 
     def _raw_generate(self, prompt: str, schema: type[BaseModel]) -> tuple[dict, int, int]:
         import json
@@ -453,7 +523,12 @@ class AnthropicProvider(BaseLLMProvider):
         except Exception as e:  # noqa: BLE001 — normalize SDK errors to our retry types
             raise _classify(e) from e
 
-        text = msg.content[0].text  # first content block's text
+        # NOT msg.content[0]: current Claude models think by default, so block 0
+        # can be a `thinking` block. Take the first TEXT block instead.
+        text = _first_text_block(
+            [(getattr(b, "type", "text"), getattr(b, "text", None)) for b in msg.content],
+            getattr(msg, "stop_reason", None),
+        )
         # Anthropic-direct has NO native structured-output mode here (we ask for
         # JSON in the prompt), so a markdown-fenced reply is always possible even
         # though it has not been observed on this path. Added 2026-08-05 after
@@ -737,7 +812,9 @@ class BedrockProvider(BaseLLMProvider):
                 m = m[len(prefix):]
                 break
         m = m.removeprefix("anthropic.")
-        return not (m.startswith("claude-opus-4") or m.startswith("claude-opus-5"))
+        # Allowlist of older families, same rule and reasoning as
+        # AnthropicProvider._supports_temperature (Sonnet/Haiku 5.5 reject it).
+        return m.startswith(("claude-3", "claude-sonnet-4", "claude-haiku-4"))
 
     @classmethod
     def _check_model_id(cls, model: str) -> None:
@@ -848,7 +925,12 @@ class BedrockProvider(BaseLLMProvider):
 
         # invoke_model returns a StreamingBody, not parsed JSON — .read() it once.
         payload = json.loads(resp["body"].read())
-        text = payload["content"][0]["text"]
+        # NOT payload["content"][0]: Sonnet 5.5 / Haiku 5.5 think by default, so
+        # block 0 is often a `thinking` block with no "text" key (KeyError).
+        text = _first_text_block(
+            [(b.get("type", "text"), b.get("text")) for b in payload["content"]],
+            payload.get("stop_reason"),
+        )
         # Bedrock has no constrained-decoding mode for Anthropic models, so the
         # model routinely wraps its JSON in a markdown fence. See _strip_json_fences.
         parsed = json.loads(_strip_json_fences(text))

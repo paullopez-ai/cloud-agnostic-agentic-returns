@@ -110,9 +110,15 @@ def _select_provider() -> LLMProvider:
     # --- Anthropic (local real path) -------------------------------------------
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if api_key:
-        print("[provider] using Anthropic (claude-opus-4-8)")
+        # Claude Opus 5.5 (updated 2026-12-14 from Opus 4.8). Thinking is always on
+        # for this model, and thinking tokens count against max_tokens, so 4096
+        # (not the 1024 default) leaves room for the JSON answer. Only tokens
+        # actually generated are billed.
+        print("[provider] using Anthropic (claude-opus-5-5)")
         return get_provider(
-            ProviderConfig(provider="anthropic", model="claude-opus-4-8", api_key=api_key)
+            ProviderConfig(
+                provider="anthropic", model="claude-opus-5-5", api_key=api_key, max_tokens=4096
+            )
         )
 
     # --- Safe default -----------------------------------------------------------

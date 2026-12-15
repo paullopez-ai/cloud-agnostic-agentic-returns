@@ -130,7 +130,7 @@ Docs: https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html
 > **Model IDs:** Bedrock IDs are namespaced (`anthropic.claude-...`), and current Claude models
 > must be called through a **cross-region inference profile** with a region prefix
 > (`us.anthropic.claude-...`). The template's default is
-> `us.anthropic.claude-sonnet-4-5-20250929-v1:0`. Override it with the `BedrockModelId`
+> `us.anthropic.claude-sonnet-5-5` (Claude Sonnet 5.5). Override it with the `BedrockModelId`
 > parameter, using an ID from `aws bedrock list-foundation-models`.
 
 ### "Am I ready?" checklist
@@ -166,7 +166,7 @@ export AWS_PROFILE=returns-agent
 5. Prints the API endpoint and a ready-to-paste smoke test.
 
 To use a different model, add a parameter override to the `sam deploy` call in `deploy.sh`,
-for example `BedrockModelId=us.anthropic.claude-haiku-4-5-20251001-v1:0`.
+for example `BedrockModelId=us.anthropic.claude-haiku-5-5` (Claude Haiku 5.5, the cheaper option).
 
 ---
 

@@ -198,7 +198,7 @@ locked routing. Only the model endpoint and how you authenticate differ.
 |---|---|---|
 | **Auth** | `ANTHROPIC_API_KEY` | Your AWS credential chain (`AWS_PROFILE`, SSO, `~/.aws/credentials`). No API key |
 | **Switch on with** | Setting the key | `RETURNS_LLM_PROVIDER=bedrock` (explicit, so stray AWS credentials never start billing by accident) |
-| **Default model** | `claude-opus-4-8` | `us.anthropic.claude-sonnet-4-5-20250929-v1:0` (override with `BEDROCK_MODEL_ID`) |
+| **Default model** | `claude-opus-5-5` (Claude Opus 5.5) | `us.anthropic.claude-sonnet-5-5` (Claude Sonnet 5.5; override with `BEDROCK_MODEL_ID`) |
 | **Region** | n/a | `us-east-1` (override with `BEDROCK_REGION`) |
 | **Billed to** | Your Anthropic account | The AWS account behind your credentials |
 | **Matches the deployed Lambda?** | No | **Yes**: same provider, model and region defaults as `aws_lambda.py` |
@@ -230,7 +230,7 @@ Then run:
 cd orchestrations/strands_app && source .venv/bin/activate
 RETURNS_LLM_PROVIDER=bedrock AWS_PROFILE=returns-agent \
   python -m strands_app.main --limit 10
-# optional: BEDROCK_MODEL_ID=us.anthropic.claude-haiku-4-5-20251001-v1:0 BEDROCK_REGION=us-east-1
+# optional: BEDROCK_MODEL_ID=us.anthropic.claude-haiku-5-5 BEDROCK_REGION=us-east-1
 ```
 
 You should see `[provider] Amazon Bedrock (<model>, <region>) via a real strands.Agent`.
@@ -250,7 +250,16 @@ Things to know about Bedrock:
   means the model ID is missing its inference-profile prefix. `NoCredentialsError` means boto3
   found no AWS credentials, so check `AWS_PROFILE` and run `aws sso login` if you use SSO.
 
-Start with `--limit 10` to keep the spend to cents. The provider refuses any model missing from
+Start with `--limit 10` to keep the spend to cents.
+
+> ⚠️ **Prices: please check and confirm.** Cost figures in the run output come from the
+> `PRICING_PER_1K` table in [`core/providers.py`](core/providers.py) (last updated 2026-12-14).
+> The Anthropic API rates are list prices: Opus 5.5 $4/$20, Sonnet 5.5 $2/$10 and Haiku 5.5
+> $0.10/$0.50 per million input/output tokens. The **Bedrock rates are estimates**: Anthropic's
+> list price plus the 10% premium for `us.` regional inference profiles. Before relying on any
+> cost number, confirm current rates on the
+> [Anthropic pricing page](https://platform.claude.com/docs/en/about-claude/pricing) and the
+> [Amazon Bedrock pricing page](https://aws.amazon.com/bedrock/pricing/), and update the table. The provider refuses any model missing from
 the pricing table in `core/providers.py` rather than report its cost as $0.00.
 
 ---

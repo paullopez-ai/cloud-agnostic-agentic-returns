@@ -55,8 +55,13 @@ policy rules, fraud signals, or confidence numbers - use only what the tools
 tell you."""
 
 
-def build_anthropic_model(api_key: str, model_id: str = "claude-opus-4-8"):
+def build_anthropic_model(api_key: str, model_id: str = "claude-opus-5-5"):
     """Build a real strands.models.anthropic.AnthropicModel bound to Anthropic-direct.
+
+    Default is Claude Opus 5.5 (updated 2026-12-14 from Opus 4.8). Opus 5.5
+    always thinks and rejects forced tool_choice; this agent uses neither
+    structured_output nor a forced tool, so the default `auto` choice is fine.
+    max_tokens is 4096 so each agent turn has room for thinking plus a tool call.
 
     Import is LOCAL to this function (not top-of-file) so the `anthropic` extra
     (`strands-agents[anthropic]`) is only required when this path is actually
@@ -69,7 +74,7 @@ def build_anthropic_model(api_key: str, model_id: str = "claude-opus-4-8"):
     return AnthropicModel(
         client_args={"api_key": api_key},
         model_id=model_id,
-        max_tokens=1024,
+        max_tokens=4096,
     )
 
 

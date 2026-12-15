@@ -26,6 +26,7 @@ from core.providers import (
     TransientProviderError,
     VertexGeminiProvider,
     _classify,
+    _first_text_block,
     _strip_json_fences,
     estimate_cost,
     get_provider,
@@ -228,7 +229,13 @@ class TestTemperatureCapability:
         [
             ("claude-opus-4-8", False),   # verified live: HTTP 400, deprecated
             ("claude-opus-5", False),
+            ("claude-opus-5-5", False),   # current Anthropic-direct default
             ("claude-3-5-sonnet", True),  # older family still honors it
+            ("claude-sonnet-4-6", True),
+            # Current generation rejects non-default sampling (HTTP 400). The rule
+            # is an allowlist, so these and any future family default to omitting.
+            ("claude-sonnet-5-5", False),
+            ("claude-haiku-5-5", False),
         ],
     )
     def test_anthropic(self, model, supported):
@@ -314,6 +321,8 @@ class TestBedrockModelIdGate:
         # opus model would wrongly be sent a `temperature` it rejects with a 400.
         ("us.anthropic.claude-opus-5", False),
         ("anthropic.claude-opus-4-8", False),
+        ("us.anthropic.claude-sonnet-5-5", False),   # current Bedrock default
+        ("us.anthropic.claude-haiku-5-5", False),
     ])
     def test_temperature_capability_sees_through_the_prefix(self, model, supported):
         assert BedrockProvider._supports_temperature(model) is supported
@@ -471,10 +480,11 @@ class TestUnpricedModelIsRefusedAtConstruction:
         assert "unknown provider" in str(exc.value)
 
     @pytest.mark.parametrize("model", [
-        "claude-opus-4-8",                                # langgraph + strands default
+        "claude-opus-5-5",                                # langgraph + strands default
         "gpt-5-chat",                              # azure deployment name
         "gemini-2.5-flash",                               # adk default
-        "us.anthropic.claude-sonnet-4-5-20250929-v1:0",   # bedrock / lambda default
+        "us.anthropic.claude-sonnet-5-5",                 # bedrock / lambda default
+        "us.anthropic.claude-haiku-5-5",                  # documented cheaper override
     ])
     def test_every_shipped_default_model_is_priced(self, model):
         """The check is only safe if no app's DEFAULT model trips it.
@@ -520,3 +530,55 @@ class TestAnthropicFenceHandling:
         provider = AnthropicProvider(_cfg("anthropic"))
         result = provider.generate("prompt", PolicyReply)
         assert result.data.confidence == CANNED_REPLY["confidence"]
+
+
+class TestThinkingFirstReplies:
+    """Claude Sonnet 5.5 / Haiku 5.5 think by default, so a reply's FIRST content
+    block is usually `thinking`, not `text`. Both providers used to read
+    content[0] and would have failed (KeyError on Bedrock, empty text on
+    Anthropic-direct). Added 2026-12-14 with the move to the 5.5 models.
+    """
+
+    def test_text_block_after_thinking_is_found(self):
+        blocks = [("thinking", ""), ("text", '{"a": 1}')]
+        assert _first_text_block(blocks, "end_turn") == '{"a": 1}'
+
+    def test_untyped_block_counts_as_text(self):
+        """Older SDK shapes and test fakes carry no `type`; callers map them to text."""
+        assert _first_text_block([("text", "x")], None) == "x"
+
+    @pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
+    def test_no_text_block_is_a_permanent_error_naming_the_reason(self, stop_reason):
+        """Retrying the identical request cannot help, so it must not be retried."""
+        with pytest.raises(PermanentProviderError) as exc:
+            _first_text_block([("thinking", "")], stop_reason)
+        assert stop_reason in str(exc.value)
+
+    def test_anthropic_provider_parses_a_thinking_first_reply(self, monkeypatch):
+        class _Msg:
+            content = [
+                types.SimpleNamespace(type="thinking", thinking=""),
+                types.SimpleNamespace(type="text", text=json.dumps(CANNED_REPLY)),
+            ]
+            stop_reason = "end_turn"
+            usage = types.SimpleNamespace(input_tokens=10, output_tokens=5)
+
+        class _Client:
+            class messages:
+                @staticmethod
+                def create(**kwargs):
+                    assert "temperature" not in kwargs, "5.5 models reject temperature"
+                    return _Msg()
+
+        monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=lambda **kw: _Client()))
+        result = AnthropicProvider(_cfg("anthropic", "claude-sonnet-5-5")).generate("p", PolicyReply)
+        assert result.data.confidence == CANNED_REPLY["confidence"]
+
+
+def test_opus_list_prices_match_anthropic_pricing_page():
+    """Regression guard: Opus 4.8 was once priced at $15/$75 (3x too high), which
+    made every Anthropic-path run look ~3x more expensive in the cost comparison.
+    Values are per 1K tokens; source https://platform.claude.com/docs/en/about-claude/pricing
+    """
+    assert PRICING_PER_1K["claude-opus-5-5"] == (0.004, 0.020)
+    assert PRICING_PER_1K["claude-opus-4-8"] == (0.005, 0.025)

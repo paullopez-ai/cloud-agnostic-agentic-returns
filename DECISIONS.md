@@ -1174,3 +1174,56 @@ outage into a decision against a customer. Nothing in the system flagged it, bec
 was internally consistent; it was the facts underneath that were invented. We caught it because we
 deployed and watched a real request rather than trusting the tests. The fix is to make a failed
 lookup structurally different from an empty result, so the agent cannot describe one as the other.
+
+---
+
+## Decision: Move Bedrock to Claude Sonnet 5.5 / Haiku 5.5, and make the providers safe for thinking-by-default models
+
+**Date:** 2026-12-14
+
+### What Was Built
+- The AWS default model (`template.yaml`, `aws_lambda.py`, the local `RETURNS_LLM_PROVIDER=bedrock`
+  path) moved from the deprecated `us.anthropic.claude-sonnet-4-5-20250929-v1:0` to
+  `us.anthropic.claude-sonnet-5-5`. `us.anthropic.claude-haiku-5-5` is the documented cheaper
+  override. Both, plus the Anthropic-direct `claude-sonnet-5-5` / `claude-haiku-5-5`, are priced
+  in `PRICING_PER_1K`.
+- `_supports_temperature` on both Claude providers flipped from a **denylist** (Opus only) to an
+  **allowlist** of older families (`claude-3`, `claude-sonnet-4`, `claude-haiku-4`).
+- Both Claude providers read the first `text` content block via `_first_text_block`, instead of
+  `content[0]`. A reply with no text block raises `PermanentProviderError` naming the
+  `stop_reason`.
+- Bedrock callers now pass `max_tokens=4096` (was 1024).
+
+### Why This Approach
+Swapping the model ID alone would have broken the AWS leg on its first call, three ways: the
+5.5 models reject a non-default `temperature` (the old denylist would have sent it), they think by
+default so block 0 is a `thinking` block (KeyError on Bedrock's raw JSON), and thinking tokens
+count against `max_tokens` (1024 risks running out before the JSON answer). An allowlist fails
+safe for every future model: omitting `temperature` is never an error. Treating "no text block" as
+permanent stops tenacity from paying three times for the same unusable reply.
+
+### Alternatives Considered
+(a) Turn thinking off per model (`between_tools` on Sonnet 5.5, `disabled` on Haiku 5.5) — rejected
+for now: the fields differ by model and are unverified on `bedrock-runtime` InvokeModel from this
+project. (b) The `global.` inference profile (no 10% regional premium) — rejected: the `us.` prefix
+is a deliberate data-residency choice (DECISIONS: fail-fast on inference-profile ids). (c) Keep
+Sonnet 4.5 — it is deprecated and still served only on Bedrock's schedule.
+
+### Blast Radius
+`core/providers.py` is shared, so every orchestration's CI re-runs. Opus 4.x/5.x behaviour is
+unchanged (still no temperature). Older Sonnet/Haiku 4.x models keep receiving temperature. The
+5.5 Bedrock rates are DERIVED (Anthropic list price + 10% regional premium) and must be checked
+against the AWS pricing page. **Not yet verified with a live Bedrock call.**
+
+### Addendum (same day): Anthropic-direct default moves to Claude Opus 5.5
+`langgraph_app` and `strands_app` (Anthropic API path) moved from `claude-opus-4-8` to
+`claude-opus-5-5`, with `max_tokens=4096` because Opus 5.5's thinking cannot be turned off. The
+Opus 4.8 price was corrected from $15/$75 to $5/$25 per 1M tokens: it had overstated every
+Anthropic-path cost about 3x. The Strands agent uses neither forced `tool_choice` nor
+`structured_output`, both of which Opus 5.5 rejects. Not yet verified with a live call.
+
+### Plain-Language Summary
+The AWS version of the agent now uses Anthropic's current mid-size model instead of one that is
+being retired, with the smaller, cheaper model as an option. The newer models work slightly
+differently — they "think" before answering and don't accept one old setting — so the code that
+talks to them was adjusted to match; otherwise the first real request would have failed.

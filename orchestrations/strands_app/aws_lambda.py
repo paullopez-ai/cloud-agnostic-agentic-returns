@@ -66,9 +66,13 @@ BEDROCK_REGION = os.environ.get("BEDROCK_REGION", "us-east-1")
 # residency decision; it is spelled out here and in template.yaml rather than
 # hidden, and BedrockProvider refuses a bare model id rather than adding the
 # prefix silently (DECISIONS #31).
-BEDROCK_MODEL_ID = os.environ.get(
-    "BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-)
+#
+# Default is Claude Sonnet 5.5 (updated 2026-12-14 from the deprecated Sonnet 4.5).
+# For a cheaper run, set BEDROCK_MODEL_ID=us.anthropic.claude-haiku-5-5.
+#   IDs: https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy
+# In production the template.yaml BedrockModelId parameter sets this env var, so
+# that default must be kept in step with this one.
+BEDROCK_MODEL_ID = os.environ.get("BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-5-5")
 
 AUDIT_TABLE = os.environ.get("AUDIT_TABLE")
 
@@ -134,7 +138,11 @@ def _build_provider():
             provider="bedrock",
             model=BEDROCK_MODEL_ID,
             endpoint=BEDROCK_REGION,
-            max_tokens=1024,
+            # 4096, not 1024: Sonnet/Haiku 5.5 think by default and thinking
+            # tokens count against this cap. Too low and the reply ends before
+            # the JSON answer (stop_reason "max_tokens"), which fails the
+            # determination. Only tokens actually generated are billed.
+            max_tokens=4096,
         )
     )
 
