@@ -186,8 +186,69 @@ The same pattern works for `strands_app` and `adk_app`. Swap the folder and the 
 | Orchestration | Environment variables |
 |---|---|
 | LangGraph | `ANTHROPIC_API_KEY`, **or** `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_DEPLOYMENT` |
-| Strands | `ANTHROPIC_API_KEY` (agent loop and confidence) |
+| Strands | `ANTHROPIC_API_KEY` (agent loop and confidence), **or** `RETURNS_LLM_PROVIDER=bedrock` + AWS credentials (see below) |
 | ADK | `GOOGLE_CLOUD_PROJECT` (+ optional `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_MODEL`) with `gcloud auth application-default login` |
+
+#### Strands (AWS): Anthropic API key or Amazon Bedrock
+
+The Strands app can call Claude two ways. Both run the same agent, the same MCP tools and the same
+locked routing. Only the model endpoint and how you authenticate differ.
+
+| | Anthropic API (direct) | Amazon Bedrock |
+|---|---|---|
+| **Auth** | `ANTHROPIC_API_KEY` | Your AWS credential chain (`AWS_PROFILE`, SSO, `~/.aws/credentials`). No API key |
+| **Switch on with** | Setting the key | `RETURNS_LLM_PROVIDER=bedrock` (explicit, so stray AWS credentials never start billing by accident) |
+| **Default model** | `claude-opus-4-8` | `us.anthropic.claude-sonnet-4-5-20250929-v1:0` (override with `BEDROCK_MODEL_ID`) |
+| **Region** | n/a | `us-east-1` (override with `BEDROCK_REGION`) |
+| **Billed to** | Your Anthropic account | The AWS account behind your credentials |
+| **Matches the deployed Lambda?** | No | **Yes**: same provider, model and region defaults as `aws_lambda.py` |
+
+**Option A: Anthropic API key**
+
+```bash
+cd orchestrations/strands_app && source .venv/bin/activate
+export ANTHROPIC_API_KEY=...            # from your shell or a secret manager, never a committed file
+python -m strands_app.main --limit 10
+```
+
+**Option B: Amazon Bedrock**
+
+One-time AWS setup (full detail in [`deploy/aws/README.md`](deploy/aws/README.md) §1):
+
+1. Enable access to the Anthropic Claude model in the Bedrock console for your region
+   (Bedrock → **Model access**).
+2. Create a least-privilege CLI identity with
+   [`deploy/aws/create-iam-user.sh`](deploy/aws/create-iam-user.sh)
+   ([walkthrough](deploy/aws/iam-instructions.md)). It grants `bedrock:InvokeModel`,
+   `bedrock:Converse` and their streaming variants, and sets up the `returns-agent` profile.
+3. Check that you can see the model:
+   `aws bedrock list-foundation-models --region us-east-1 --by-provider Anthropic --profile returns-agent`
+
+Then run:
+
+```bash
+cd orchestrations/strands_app && source .venv/bin/activate
+RETURNS_LLM_PROVIDER=bedrock AWS_PROFILE=returns-agent \
+  python -m strands_app.main --limit 10
+# optional: BEDROCK_MODEL_ID=us.anthropic.claude-haiku-4-5-20251001-v1:0 BEDROCK_REGION=us-east-1
+```
+
+You should see `[provider] Amazon Bedrock (<model>, <region>) via a real strands.Agent`.
+
+Things to know about Bedrock:
+
+- **Use the inference-profile ID, including its `us.` prefix.** Current Claude models on Bedrock
+  are only callable through a cross-region inference profile. `core/providers.py` rejects a bare
+  `anthropic.…` ID on the first call rather than quietly choosing cross-region routing for you,
+  because which regions may process return data is a data-residency decision.
+- **Both model calls go to Bedrock.** The agent loop (about 5–6 turns per request) and the single
+  confidence call both bill to your AWS account, so keep `--limit` small while testing.
+- **If more than one option is set, the first match wins:** `RETURNS_MOCK_LLM=1`, then
+  `RETURNS_LLM_PROVIDER=bedrock`, then `ANTHROPIC_API_KEY`, then the offline stub.
+- **Common errors:** `AccessDeniedException` means model access isn't enabled in that region, or
+  your identity lacks the Bedrock policy. `ValidationException` mentioning on-demand throughput
+  means the model ID is missing its inference-profile prefix. `NoCredentialsError` means boto3
+  found no AWS credentials, so check `AWS_PROFILE` and run `aws sso login` if you use SSO.
 
 Start with `--limit 10` to keep the spend to cents. The provider refuses any model missing from
 the pricing table in `core/providers.py` rather than report its cost as $0.00.

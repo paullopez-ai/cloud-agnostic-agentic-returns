@@ -7,13 +7,28 @@
 # every determination and reports it alongside the outcome tally — that
 # invariant, not case-for-case parity with LangGraph, is Day 6's real gate.
 #
-# PROVIDER/MODEL SELECTION (Bedrock deliberately absent — see agent.py):
-#   RETURNS_MOCK_LLM=1        -> offline scripted stand-in (agent._run_scripted)
-#   ANTHROPIC_API_KEY present -> real strands.Agent bound to AnthropicModel
-#   neither set               -> offline stand-in (safe default, matches
-#                                 langgraph_app's precedence)
-#   Bedrock is Day 7 (AWS): core/providers.py has no Bedrock provider and
-#   Bedrock needs AWS credentials this session deliberately does not require.
+# PROVIDER/MODEL SELECTION (first match wins):
+#   RETURNS_MOCK_LLM=1             -> offline scripted stand-in (agent._run_scripted)
+#   RETURNS_LLM_PROVIDER=bedrock   -> real strands.Agent bound to BedrockModel, and
+#                                     the confidence call via core's BedrockProvider
+#                                     (same wiring as the deployed aws_lambda.py)
+#   ANTHROPIC_API_KEY present      -> real strands.Agent bound to AnthropicModel
+#   none of the above              -> offline stand-in (safe default, matches
+#                                     langgraph_app's precedence)
+#
+# WHY BEDROCK IS OPT-IN BY NAME, NOT AUTO-DETECTED:
+#   Bedrock has no API key; boto3 finds credentials through its default chain
+#   (AWS_PROFILE, ~/.aws/credentials, SSO, env vars). Many developer machines
+#   have AWS credentials lying around for unrelated work, so "credentials
+#   exist" is not evidence the user wants to spend money on Bedrock. Requiring
+#   an explicit RETURNS_LLM_PROVIDER=bedrock means a local run never starts
+#   billing an AWS account by accident. It also satisfies CLAUDE.md's secrets
+#   rule: no key is read from an env file or source; the AWS credential chain
+#   (ideally an SSO / named profile) is the credential.
+#     boto3 credential chain: https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html
+#
+#   BEDROCK_MODEL_ID / BEDROCK_REGION mirror aws_lambda.py's defaults exactly,
+#   so a local Bedrock run exercises the same model and region as the deployment.
 #
 # WHY --limit EXISTS (cost control on the real-LLM path):
 #   The offline path is free, but a real strands.Agent run is NOT comparable to
@@ -79,6 +94,9 @@ def _select_provider_and_model() -> tuple[LLMProvider, object | None]:
         print("[provider] offline StubProvider + scripted tool sequence (RETURNS_MOCK_LLM=1)")
         return StubProvider(), None
 
+    if os.environ.get("RETURNS_LLM_PROVIDER", "").lower() == "bedrock":
+        return _bedrock_provider_and_model()
+
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if api_key:
         model_id = "claude-opus-4-8"
@@ -91,6 +109,40 @@ def _select_provider_and_model() -> tuple[LLMProvider, object | None]:
 
     print("[provider] no ANTHROPIC_API_KEY set -> offline StubProvider + scripted sequence")
     return StubProvider(), None
+
+
+def _bedrock_provider_and_model() -> tuple[LLMProvider, object]:
+    """Build the Bedrock provider (confidence call) and Bedrock agent model.
+
+    Mirrors aws_lambda._build_provider / _build_strands_model so a local run
+    exercises exactly what the deployed Lambda runs, but authenticates with the
+    developer's AWS credential chain instead of a Lambda execution role.
+
+    COST: both the confidence call AND the 5-6 turn agent loop bill to the AWS
+    account behind those credentials. Use --limit while testing.
+
+    The model id must carry its inference-profile prefix (e.g. `us.`);
+    core's BedrockProvider refuses a bare id rather than silently choosing
+    cross-region inference — a data-residency decision, see core/providers.py.
+      docs: https://strandsagents.com/  (Models: Amazon Bedrock)
+      docs: https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html
+    """
+    # Lazy import: BedrockModel ships in strands-agents' base install (boto3 is
+    # a core dependency), but keeping it local means the offline paths never
+    # touch it.
+    from strands.models import BedrockModel
+
+    model_id = os.environ.get(
+        "BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    )
+    region = os.environ.get("BEDROCK_REGION", "us-east-1")
+    print(f"[provider] Amazon Bedrock ({model_id}, {region}) via a real strands.Agent")
+    provider = get_provider(
+        ProviderConfig(provider="bedrock", model=model_id, endpoint=region, max_tokens=1024)
+    )
+    # No credentials passed: boto3's default chain resolves them (AWS_PROFILE etc.).
+    model = BedrockModel(model_id=model_id, region_name=region)
+    return provider, model
 
 
 # ---------------------------------------------------------------------------

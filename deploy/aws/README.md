@@ -45,7 +45,13 @@ debug at the same time.
 |---|---|---|---|
 | **1. Offline stub** | `RETURNS_MOCK_LLM=1 python -m strands_app.main` | nothing | $0 |
 | **2. Real LLM, no AWS** | `ANTHROPIC_API_KEY=... python -m strands_app.main --limit 10` | Anthropic API key | cents |
-| **3. Bedrock** | deploy (below) | AWS + Bedrock model access | per token |
+| **3. Bedrock, local** | `RETURNS_LLM_PROVIDER=bedrock AWS_PROFILE=returns-agent python -m strands_app.main --limit 10` | AWS credentials + Bedrock model access (§1.3–1.4) | per token |
+| **4. Bedrock, deployed** | deploy (below) | AWS + Bedrock model access | per token |
+
+Tier 3 uses the same Bedrock provider, model and region defaults as the deployed Lambda
+(`BEDROCK_MODEL_ID`, `BEDROCK_REGION`), but authenticates with your local AWS profile instead of
+the Lambda's execution role. It's the cheapest way to confirm Bedrock access before you deploy
+anything.
 
 ```bash
 cd orchestrations/strands_app
@@ -65,7 +71,7 @@ that a real model obeys the routing policy. Start with `--limit 10`. A Strands a
 
 > **Why Strands tutorials detour through the AWS console:** `Agent(tools=[...])` with no
 > `model=` silently defaults to a `BedrockModel`. This project always passes an explicit model,
-> so local runs never need AWS.
+> so local runs only touch AWS when you opt in with `RETURNS_LLM_PROVIDER=bedrock` (Tier 3).
 
 | Symptom in a Tier 2 run | Meaning |
 |---|---|
