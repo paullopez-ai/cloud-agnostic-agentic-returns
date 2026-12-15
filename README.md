@@ -1,12 +1,34 @@
 # cloud-agnostic-agentic-returns
 
-**A retail returns & refunds agent, built several ways on purpose.** One business problem is
-implemented across several agent-orchestration frameworks and deployed to **Azure, AWS and Google
-Cloud**. All of them share one provider-agnostic core and one MCP tool layer.
+**A retail returns & refunds agent, built several ways on purpose.** Given a customer's return
+request, the agent checks the order, applies the store's return policy, scores the request for
+fraud, asks an LLM how confident it is that the return is legitimate, and then makes one of three
+decisions: **approve and refund automatically**, **send to a human reviewer**, or **deny**. The
+final decision comes from a fixed, auditable rule, not from the model. Every decision is written to
+an audit trail with the model used, the token count and the cost.
+
+The same agent is built in three agent-orchestration frameworks and deployed on all three major
+clouds:
+
+| Framework | Cloud deployment | LLM |
+|---|---|---|
+| **LangGraph** (graph state machine with a human-in-the-loop pause) | Azure Container Apps, Table Storage audit | Azure OpenAI |
+| **AWS Strands Agents** (model-driven tool-calling loop) | AWS Lambda + API Gateway, DynamoDB audit | Claude on Amazon Bedrock |
+| **Google ADK** (sequential multi-agent pipeline) | Google Cloud Run Jobs (verified locally; cloud run in progress) | Gemini on Vertex AI |
+
+CrewAI and AutoGen versions are stubbed for later. All of them share:
+
+- **One framework-free Python core** for the domain model, the fraud scoring, the policy checks
+  and the locked routing thresholds. It imports no cloud SDK and no framework.
+- **One LLM provider layer**, so switching between Anthropic Claude, Azure OpenAI, Amazon Bedrock
+  and Vertex AI Gemini is an environment-variable change, not a code change.
+- **Two shared Model Context Protocol (MCP) servers**, built with FastMCP: an order store and a
+  policy store. Every framework reaches data only through them.
 
 The returns use case is the vehicle. The point is the architecture around it: how to keep the
 business logic, the tools and the guardrails identical while the framework, the LLM and the cloud
-change underneath.
+change underneath, and to compare honestly what each framework guarantees, what it costs, and
+where it needs compensating controls.
 
 > All data is synthetic. All code is Python 3.12.
 
