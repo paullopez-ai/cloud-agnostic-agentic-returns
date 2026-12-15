@@ -1,0 +1,24 @@
+// ============================================================================
+// .vscode/settings.json — shared editor config for the returns-agent repo
+// ----------------------------------------------------------------------------
+// Committed on purpose: this repo doubles as a teaching artifact, so everyone
+// who clones it should get the same type-checking and interpreter behavior
+// instead of relying on personal global settings.
+//
+// NOTE: JSON proper has no comments; VS Code settings use "JSONC" (JSON with
+// comments), which is why these // lines are allowed here.
+// ============================================================================
+{
+  // Pylance/Pyright type checking. "basic" catches the real bugs (type
+  // mismatches, wrong return types, unhandled None) without the noise that
+  // "strict" produces against the cloud SDKs' incomplete type stubs in
+  // providers.py. Tighten later if desired.
+  // docs: https://microsoft.github.io/pyright/#/configuration
+  "python.analysis.typeCheckingMode": "basic",
+
+  // Point the editor at core/'s uv virtualenv so Pylance resolves `pydantic`
+  // and the `core.*` imports. Each subproject has its own venv (CLAUDE.md); as
+  // we add orchestrations, contributors select the relevant folder's .venv via
+  // the interpreter picker (bottom-right of the window).
+  "python.defaultInterpreterPath": "${workspaceFolder}/core/.venv/bin/python"
+}

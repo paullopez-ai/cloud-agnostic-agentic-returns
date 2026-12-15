@@ -1,0 +1,43 @@
+# ============================================================================
+# orchestrations/strands_app/pyproject.toml
+# ----------------------------------------------------------------------------
+# One of five orchestration apps — this one uses AWS's Strands Agents SDK, an
+# LLM-DRIVEN agent (not a graph): the model decides its own tool-calling order
+# from the system prompt in agent.py. Same return-decision problem as every
+# other orchestration (design/DESIGN.md); business logic still comes entirely
+# from returns-core and the two shared MCP servers (never reimplemented here).
+# ============================================================================
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "returns-strands"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    # Confirmed on PyPI 2026-06-01 (Day 6 build): import name `strands`, GA'd
+    # at 1.0 on 2025-07-15, actively released (1.42.0 latest), Python >=3.10.
+    # The `[anthropic]` extra pulls in strands.models.anthropic.AnthropicModel
+    # (and the `anthropic` SDK it wraps) for the real-LLM run path.
+    #   docs: https://strandsagents.com/
+    "strands-agents[anthropic]>=1.42.0,<2.0.0",
+    "returns-core",          # shared logic; installed via `uv pip install -e ../../core`
+    "fastmcp>=2.3",          # MCP CLIENT — same transport langgraph_app uses
+                              #   docs: https://gofastmcp.com/
+    # The two MCP SERVER packages, installed editable so mcp_client.py can
+    # spawn them as subprocesses with THIS interpreter:
+    #   uv pip install -e ../../mcp-servers/order_store -e ../../mcp-servers/policy_store
+    "returns-order-store",
+    "returns-policy-store",
+]
+
+# --- Package layout ----------------------------------------------------------
+# Same trick as langgraph_app/core: this folder's modules are importable under
+# the `strands_app` name so `python -m strands_app.main` and
+# `from strands_app import agent` resolve here.
+[tool.setuptools]
+packages = ["strands_app"]
+
+[tool.setuptools.package-dir]
+strands_app = "."

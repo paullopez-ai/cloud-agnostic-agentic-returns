@@ -1,0 +1,21 @@
+# ============================================================================
+# Azure Container Apps deployment image for the "policy-store" MCP server.
+# ----------------------------------------------------------------------------
+# Build from the REPO ROOT (`docker build -f deploy/azure/Dockerfile.policy-store .`) so it can COPY both core/
+# and the MCP server folder. Same shared-core pattern as the orchestration
+# images. See CLAUDE.md build-context rule.
+#   MCP: https://modelcontextprotocol.io/   Dockerfile: https://docs.docker.com/reference/dockerfile/
+# ============================================================================
+
+FROM python:3.12-slim
+WORKDIR /app
+
+# Shared core first (better layer caching), then this server's code.
+COPY core/ ./core/
+COPY mcp-servers/policy_store/ ./policy_store/
+
+# Install core before the server, since the server depends on returns-core.
+RUN pip install -e ./core && pip install -e ./policy_store
+
+# Run the MCP server's module entry point.
+CMD ["python", "-m", "policy_store.main"]

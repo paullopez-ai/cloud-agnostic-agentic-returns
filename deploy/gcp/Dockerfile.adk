@@ -1,0 +1,69 @@
+# ============================================================================
+# deploy/gcp/Dockerfile.adk — Cloud Run Job image for the ADK orchestration
+# ----------------------------------------------------------------------------
+# WHAT IT BUILDS
+#   The Google ADK returns pipeline plus everything it spawns at runtime: the
+#   shared core, BOTH MCP servers (launched as stdio subprocesses by
+#   adk_app/mcp_client.py, so they must be installed in THIS image), and the
+#   synthetic SQLite database they read.
+#
+# WHY A JOB, NOT A SERVICE
+#   adk_app.main is a batch CLI: it processes N return requests, prints a tally
+#   and exits. It does not listen on a port, so it runs as a Cloud Run JOB.
+#   https://cloud.google.com/run/docs/create-jobs
+#
+# BUILD CONTEXT
+#   MUST be the repo root (the image needs core/, mcp-servers/, data/ and the
+#   app, which live in different parts of the tree):
+#     docker build -f deploy/gcp/Dockerfile.adk .
+#   cloudbuild.adk.yaml does exactly this in Cloud Build.
+#   Dockerfile reference: https://docs.docker.com/reference/dockerfile/
+# ============================================================================
+
+# Small official Python base image, pinned to 3.12 to match requires-python.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# --- Copy sources, PRESERVING the repo layout ---------------------------------
+# Unlike the AWS image (which flattens into /var/task and therefore needs the
+# RETURNS_DB_PATH override), this image keeps the repo's directory shape. The
+# MCP servers and adk_app/mcp_client.py locate the DB by walking up from their
+# own __file__ (parents[2] == repo root), and that stays correct here. We STILL
+# set RETURNS_DB_PATH below, as a guard: stating the path beats relying on it.
+# core/ is copied first: it changes least, so its layer caches best.
+COPY core/ ./core/
+COPY mcp-servers/order_store/ ./mcp-servers/order_store/
+COPY mcp-servers/policy_store/ ./mcp-servers/policy_store/
+COPY data/ ./data/
+COPY orchestrations/adk_app/ ./orchestrations/adk_app/
+
+# --- Install, dependencies first ---------------------------------------------
+# adk_app depends on returns-core, returns-order-store and returns-policy-store.
+# Installing those from the local folders FIRST means pip finds them already
+# satisfied, instead of trying (and failing) to fetch them from PyPI.
+# --no-cache-dir keeps pip's download cache out of the image layer.
+RUN pip install --no-cache-dir -e ./core \
+ && pip install --no-cache-dir -e ./mcp-servers/order_store \
+ && pip install --no-cache-dir -e ./mcp-servers/policy_store \
+ && pip install --no-cache-dir -e ./orchestrations/adk_app
+
+# --- Generate the synthetic database INTO the image ---------------------------
+# returns.db is gitignored (and .dockerignore'd), so it does not exist in the
+# build context. Without this line the image would contain NO database and every
+# order lookup would fail at runtime. The generator is stdlib-only and seeded, so
+# the result is deterministic. All data is synthetic.
+RUN python data/generate_synthetic.py
+
+# Tell the MCP servers where the DB is (the MCP stdio client forwards this env
+# var explicitly; see adk_app/mcp_client.py for why that matters).
+ENV RETURNS_DB_PATH=/app/data/synthetic/returns.db
+# Unbuffered stdout so per-request lines appear in Cloud Logging as they happen,
+# not all at once when the job exits.
+ENV PYTHONUNBUFFERED=1
+
+# Default command. The provider is chosen from the environment: with
+# GOOGLE_CLOUD_PROJECT set (deploy.sh sets it) the confidence call goes to Vertex
+# AI Gemini; without it, the offline stub is used. Job args (e.g. --limit 10)
+# are appended by `gcloud run jobs deploy --args`.
+ENTRYPOINT ["python", "-m", "adk_app.main"]

@@ -1,0 +1,54 @@
+# ============================================================================
+# core/pyproject.toml — the shared, framework- and cloud-agnostic package
+# ----------------------------------------------------------------------------
+# core/ holds the business logic (domain models, fraud scoring, policy
+# evaluation, provider abstraction, audit writer). EVERY orchestration and BOTH
+# MCP servers install this via `-e ../../core`, so they all share one live copy
+# of the same logic — this is what makes "one core, five frameworks" literally
+# true.
+#
+# ARCHITECTURE RULE (see CLAUDE.md): core/ must NOT import any orchestration
+# framework, and cloud SDKs are allowed ONLY inside providers.py. The
+# dependencies below are chosen to respect that boundary.
+# ============================================================================
+
+[project]
+name = "returns-core"        # other packages depend on this name (e.g. "returns-core" in their deps)
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",                 # typed data models + validation (Order, Determination, etc.)
+                                     #   docs: https://docs.pydantic.dev/latest/
+    "anthropic>=0.28",               # Claude SDK — used only inside providers.py
+    "openai>=1.30",                  # Azure OpenAI SDK — used only inside providers.py
+    "google-cloud-aiplatform>=1.60", # Vertex/Gemini SDK — used only inside providers.py
+    "boto3>=1.34",                   # AWS SDK — used only inside providers.py (BedrockProvider)
+                                     #   docs: https://boto3.amazonaws.com/v1/documentation/api/latest/index.html
+                                     # Carries NO credentials: boto3 resolves them from the AWS
+                                     # chain (AWS_PROFILE locally, the execution role in Lambda),
+                                     # so nothing secret is added to this dependency set.
+    "httpx>=0.27",                   # modern async HTTP client (shared transport layer)
+    "tenacity>=8",                   # retry/backoff helper for flaky network + LLM calls
+                                     #   docs: https://tenacity.readthedocs.io/
+    "structlog>=24",                 # structured (JSON-able) logging for audit records
+                                     #   docs: https://www.structlog.org/
+]
+
+# ----------------------------------------------------------------------------
+# Build backend + package mapping.
+# ----------------------------------------------------------------------------
+# The project ROOT directory is literally named `core/`, and this pyproject
+# lives inside it. We want consumers to write `from core.domain import Order`
+# (a clear, namespaced import) while the files stay at `core/domain.py`.
+# `package-dir` maps the import package `core` onto this directory (".") so both
+# are true at once. See:
+#   https://setuptools.pypa.io/en/latest/userguide/package_discovery.html#src-layout-vs-flat-layout
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["core"]           # ship exactly the `core` package (tests/ stay out of the wheel)
+
+[tool.setuptools.package-dir]
+core = "."                    # the `core` import package is this directory

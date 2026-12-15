@@ -1,0 +1,57 @@
+# ============================================================================
+# Azure Container Apps deployment image for the "langgraph_app" orchestration.
+# ----------------------------------------------------------------------------
+# IMPORTANT: build with the REPO ROOT as context
+#   docker build -f deploy/azure/Dockerfile.langgraph .
+# because it COPYs core/, the app, BOTH MCP server packages, and data/ — which
+# live in different parts of the tree. See CLAUDE.md: "Dockerfiles always use the
+# repo root as build context."
+#   Dockerfile reference: https://docs.docker.com/reference/dockerfile/
+#
+# SINGLE-CONTAINER MCP TOPOLOGY (Day-5 decision — see DECISIONS.md)
+#   mcp_client spawns each MCP server as a stdio SUBPROCESS
+#   (`python -m order_store.main` / `policy_store.main`). So the simplest correct
+#   deploy is ONE container that carries the agent AND both server packages and
+#   spawns them in-process — no network transport, no extra Container Apps, and it
+#   matches local behavior exactly. That's why this image installs order_store and
+#   policy_store alongside the app. The "real production" 3-app HTTP-transport
+#   variant is noted in the README as the graduation path.
+# ============================================================================
+
+# Small official Python base. "slim" = Debian minus extras. Pinned 3.12 to match
+# requires-python across the repo.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# --- Copy source. Order matters for Docker layer caching: least-frequently-changed
+#     layers first so an app edit doesn't invalidate the slower install layers. ---
+COPY core/ ./core/
+COPY mcp-servers/order_store/ ./order_store/
+COPY mcp-servers/policy_store/ ./policy_store/
+COPY orchestrations/langgraph_app/ ./langgraph_app/
+# The synthetic data generator (stdlib-only) — we regenerate the DB in-image below
+# so the container is self-contained and doesn't depend on a host-built DB.
+COPY data/ ./data/
+
+# --- Install packages (editable). core FIRST because everything depends on it;
+#     then the two MCP servers the client spawns; then the app itself. ---
+RUN pip install -e ./core \
+ && pip install -e ./order_store \
+ && pip install -e ./policy_store \
+ && pip install -e ./langgraph_app
+
+# --- Bake the synthetic dataset into the image (deterministic, no network) ------
+# Produces data/synthetic/returns.db + policy markdown that the MCP servers read.
+# mcp_client / the servers resolve the DB path relative to the repo root, which is
+# /app here, so this location matches what they expect at runtime.
+RUN python data/generate_synthetic.py
+
+# Container Apps ingress targets port 8080 (see deploy.sh --target-port 8080).
+EXPOSE 8080
+
+# --- Default process: serve the HTTP entrypoint (NOT the batch main()) ----------
+# uvicorn runs the FastAPI app from server.py. Bind 0.0.0.0 so the container
+# accepts connections from the ingress proxy (127.0.0.1 would only accept in-container).
+#   uvicorn: https://www.uvicorn.org/settings/
+CMD ["uvicorn", "langgraph_app.server:app", "--host", "0.0.0.0", "--port", "8080"]

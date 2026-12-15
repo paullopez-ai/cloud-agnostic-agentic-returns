@@ -1,0 +1,36 @@
+# ============================================================================
+# mcp-servers/policy_store/pyproject.toml
+# ----------------------------------------------------------------------------
+# The "policy-store" MCP server. Exposes 3 of our 6 tools — get_policy,
+# check_return_window, evaluate_policy (see design/DESIGN.md section 3b). This is
+# where return-policy rules live (windows, restocking fees, final-sale, etc.).
+#
+# All five orchestrations reach policy rules ONLY through this server.
+#   MCP docs:     https://modelcontextprotocol.io/
+#   FastMCP docs: https://gofastmcp.com/
+# ============================================================================
+
+# Build backend required for `uv pip install -e .` to produce an importable package.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "returns-policy-store"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=2.3",   # high-level MCP server/client framework
+                      #   docs: https://gofastmcp.com/
+    "returns-core",   # shared domain models; installed via `uv pip install -e ../../core`
+]
+
+# --- Package layout ----------------------------------------------------------
+# Map the import package `policy_store` to THIS directory so `python -m
+# policy_store.main` and `from policy_store.server import mcp` resolve. Same trick
+# core/ and the orchestrations use. `tests` is left out of the shipped wheel.
+[tool.setuptools]
+packages = ["policy_store"]
+
+[tool.setuptools.package-dir]
+policy_store = "."

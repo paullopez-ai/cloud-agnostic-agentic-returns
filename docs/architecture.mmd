@@ -1,0 +1,148 @@
+%% =============================================================================
+%% docs/architecture.mmd — high-level block diagram of the solution
+%% -----------------------------------------------------------------------------
+%% Source for the diagram embedded in docs/architecture.md (GitHub renders that
+%% one inline). Keep the two in sync. This raw file is for editors and tools:
+%% paste it into https://mermaid.live or render it with the Mermaid CLI:
+%%   npx -y @mermaid-js/mermaid-cli -i docs/architecture.mmd -o architecture.svg
+%% Mermaid flowchart syntax: https://mermaid.js.org/syntax/flowchart.html
+%% =============================================================================
+flowchart TB
+    caller(["Caller<br/>return request JSON"])
+
+    %% ---------------- Hyperscaler interface layer ----------------
+    subgraph IFACE["① Hyperscaler interface layer"]
+        direction LR
+        subgraph AZ["Azure"]
+            direction TB
+            az_in["Container Apps ingress<br/>POST /returns · GET /health"]
+            az_app["FastAPI on uvicorn :8080<br/>langgraph_app.server"]
+            az_in --> az_app
+        end
+        subgraph AWS["AWS"]
+            direction TB
+            aws_in["API Gateway HTTP API<br/>POST /determine"]
+            aws_fn["Lambda, container image<br/>strands_app.aws_lambda.handler"]
+            aws_in --> aws_fn
+        end
+        subgraph GCP["Google Cloud"]
+            direction TB
+            gcp_in["Cloud Run Job<br/>gcloud run jobs execute"]
+            gcp_cli["Batch CLI<br/>python -m adk_app.main --limit N"]
+            gcp_in --> gcp_cli
+        end
+    end
+
+    caller --> az_in
+    caller --> aws_in
+    caller -.->|"batch trigger"| gcp_in
+
+    %% ---------------- Orchestration layer ----------------
+    subgraph ORCH["② Orchestration layer: the same pipeline, one framework per cloud"]
+        direction LR
+        subgraph LG["LangGraph state machine (langgraph_app)"]
+            direction TB
+            lg_start(("START")) --> intake["Intake"]
+            intake --> validate["ValidateOrder"]
+            validate -->|"order found"| policy["CheckPolicy"]
+            validate -->|"not found"| deny["Deny"]
+            policy -->|"allowed or discretionary"| fraud["FraudCheck"]
+            policy -->|"hard block"| deny
+            fraud --> score["ScoreConfidence<br/>(the one LLM call)"]
+            score --> route{"Route<br/>locked thresholds"}
+            route -->|"fraud > 0.70"| human["HumanReview<br/>interrupt_before: pause for a person"]
+            route -->|"confidence ≥ 0.85"| approve["AutoApprove"]
+            route -->|"0.60 ≤ confidence < 0.85"| human
+            route -->|"confidence < 0.60"| deny
+            human -->|"approved"| refund["IssueRefund"]
+            human -->|"rejected"| deny
+            approve --> refund
+            refund --> notify["Notify<br/>emit audit record"]
+            deny --> notify
+            notify --> lg_end(("END"))
+        end
+        strands["Strands agent (strands_app)<br/>model-driven tool loop<br/>mandatory route() tool<br/>+ post-hoc audit invariant"]
+        adk["Google ADK (adk_app)<br/>SequentialAgent of sub-agents<br/>routing step has no LLM"]
+        stubs["CrewAI · AutoGen<br/>(stubs)"]
+    end
+
+    az_app --> lg_start
+    aws_fn --> strands
+    gcp_cli --> adk
+
+    %% ---------------- Shared core ----------------
+    subgraph CORE["③ core/: cloud- and framework-agnostic business logic"]
+        direction LR
+        c_fraud["fraud_scoring<br/>deterministic, explainable"]
+        c_policy["policy_engine<br/>prompt + reply schema"]
+        c_route["routing<br/>fraud first, then confidence"]
+        c_audit["domain · audit<br/>Pydantic models"]
+        c_prov["providers.py<br/>the ONLY place LLM/cloud SDKs are imported"]
+    end
+
+    %% ---------------- MCP tool layer ----------------
+    subgraph MCP["④ MCP tool layer: stdio subprocesses shared by every orchestration"]
+        direction LR
+        m_order["order-store<br/>get_order · get_customer_history<br/>create_refund (only write)"]
+        m_policy["policy-store<br/>get_policy · check_return_window<br/>evaluate_policy"]
+        db[("SQLite<br/>synthetic data")]
+        m_order --> db
+        m_policy --> db
+    end
+
+    %% LangGraph nodes -> the core module or MCP tool each one calls
+    validate -.-> m_order
+    policy -.-> m_policy
+    fraud -.-> m_order
+    fraud -.-> c_fraud
+    score -.-> c_policy
+    route -.-> c_route
+    refund -.-> m_order
+    notify -.-> c_audit
+
+    %% The other orchestrations use the same core and the same MCP servers
+    strands -.-> CORE
+    strands -.-> MCP
+    adk -.-> CORE
+    adk -.-> MCP
+
+    %% ---------------- LLM providers ----------------
+    subgraph LLM["⑤ LLM providers: chosen by environment variables, not code"]
+        direction LR
+        aoai["Azure OpenAI<br/>GPT deployment"]
+        bedrock["Amazon Bedrock<br/>Claude, us.* inference profile"]
+        vertex["Vertex AI<br/>Gemini"]
+        anthropic["Anthropic API<br/>local development"]
+        stub["Offline stub<br/>RETURNS_MOCK_LLM=1"]
+    end
+
+    c_prov -->|"key held as a Container Apps secret"| aoai
+    c_prov -->|"Lambda IAM execution role"| bedrock
+    c_prov -->|"service account via ADC"| vertex
+    c_prov -.-> anthropic
+    c_prov -.-> stub
+
+    %% ---------------- Audit sinks ----------------
+    subgraph AUDIT["⑥ Audit trail"]
+        direction LR
+        tbl[("Azure Table Storage<br/>determinations")]
+        ddb[("DynamoDB<br/>returns-audit")]
+        logs[("Cloud Logging<br/>job output")]
+    end
+
+    notify --> tbl
+    strands --> ddb
+    adk --> logs
+
+    %% ---------------- Styling: one colour per cloud ----------------
+    classDef azure fill:#e6f2fb,stroke:#0078d4,color:#0b3a5e
+    classDef aws fill:#fff4e5,stroke:#ff9900,color:#5c3700
+    classDef gcp fill:#e8f5ec,stroke:#34a853,color:#173d22
+    classDef neutral fill:#f4f4f5,stroke:#71717a,color:#27272a
+    classDef gate fill:#fdecec,stroke:#d93025,color:#5f1410
+
+    class az_in,az_app,aoai,tbl azure
+    class aws_in,aws_fn,strands,bedrock,ddb aws
+    class gcp_in,gcp_cli,adk,vertex,logs gcp
+    class anthropic,stub,stubs neutral
+    class route,human gate

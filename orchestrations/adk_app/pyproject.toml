@@ -1,0 +1,48 @@
+# ============================================================================
+# orchestrations/adk_app/pyproject.toml
+# ----------------------------------------------------------------------------
+# One of five orchestration apps — this one uses Google's Agent Development Kit
+# (ADK). Same return-decision state machine as the others (design/DESIGN.md);
+# business logic comes entirely from returns-core, and data only via MCP.
+#
+# Installed into its OWN uv venv (CLAUDE.md), never shared with a sibling app:
+#   uv venv .venv && source .venv/bin/activate
+#   uv pip install -e . -e ../../core
+# ============================================================================
+
+[project]
+name = "returns-adk"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    # Google Agent Development Kit. Pinned >=2.6 after the Day-1 placeholder's
+    # `>=0.1` proved badly stale — ADK is a mature 2.x (2.6.2 as of 2026-08-04).
+    #   docs: https://google.github.io/adk-docs/
+    "google-adk>=2.6.2",
+    # The Gemini SDK. ADK depends on this directly, and core/providers.py was
+    # migrated onto it on Day 8 so both sit on ONE Google SDK generation rather
+    # than two (google-cloud-aiplatform is deliberately NOT a dependency here).
+    #   docs: https://googleapis.github.io/python-genai/
+    "google-genai>=2.16",
+    # MCP client transport. NOT a transitive dependency of google-adk (verified
+    # 2026-08-04) — it must be declared explicitly or mcp_client.py fails on import.
+    #   docs: https://gofastmcp.com/clients/transports
+    "fastmcp>=2.0",
+    "returns-core",  # shared logic; installed via `uv pip install -e ../../core`
+    # The two MCP servers. They must be installed IN THIS VENV because
+    # mcp_client.py spawns them as `sys.executable -m order_store.main` — the
+    # child process is this same interpreter, so it resolves them from here.
+    # Omitting these fails at RUNTIME, not import time, as a silent hang: the
+    # subprocess dies with ModuleNotFoundError and the client waits forever for
+    # a handshake that will never arrive.
+    #   uv pip install -e ../../mcp-servers/order_store -e ../../mcp-servers/policy_store
+    "returns-order-store",
+    "returns-policy-store",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools]
+packages = ["adk_app"]
+package-dir = { "adk_app" = "." }

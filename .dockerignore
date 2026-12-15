@@ -1,0 +1,28 @@
+# ============================================================================
+# .dockerignore — trims the build context uploaded to `docker build` / `az acr build`
+# ----------------------------------------------------------------------------
+# Our Dockerfiles use the REPO ROOT as build context (CLAUDE.md), so WITHOUT this
+# file every per-app virtualenv, cache, and .git blob would be uploaded to ACR on
+# every build — slow and wasteful. This excludes everything the images don't need.
+# (Analogous to .gitignore, but for the Docker build context.)
+#   docs: https://docs.docker.com/build/concepts/context/#dockerignore-files
+# ============================================================================
+
+# Per-app virtualenvs — images install fresh; never ship a host venv.
+**/.venv/
+
+# Python caches and editable-install metadata.
+**/__pycache__/
+**/*.pyc
+**/*.egg-info/
+
+# Version control and local tooling.
+.git/
+.gitignore
+
+# The synthetic DB is REGENERATED inside the image (deterministic, stdlib-only),
+# so we don't need to upload the host copy.
+data/synthetic/returns.db
+
+# Docs/scratch aren't needed at runtime.
+*.md

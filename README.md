@@ -1,0 +1,265 @@
+# cloud-agnostic-agentic-returns
+
+**A retail returns & refunds agent, built several ways on purpose.** One business problem is
+implemented across several agent-orchestration frameworks and deployed to **Azure, AWS and Google
+Cloud**. All of them share one provider-agnostic core and one MCP tool layer.
+
+The returns use case is the vehicle. The point is the architecture around it: how to keep the
+business logic, the tools and the guardrails identical while the framework, the LLM and the cloud
+change underneath.
+
+> All data is synthetic. All code is Python 3.12.
+
+---
+
+## What it does
+
+Given a customer **return request**, the agent runs a fixed decision pipeline and produces one
+of three outcomes: **auto-approve & refund**, **route to a human**, or **deny**.
+
+```
+Intake → ValidateOrder → CheckPolicy → FraudCheck → ScoreConfidence → Route → (outcome) → Notify
+```
+
+- **Policy** checks (return window, final sale, category rules) are deterministic and served by
+  an MCP server.
+- **Fraud** scoring is deterministic, explainable Python: weighted, named signals, not an LLM.
+- **Confidence** is the one LLM call. It goes through `core/providers.py`, so the same code
+  works with Anthropic, Azure OpenAI, Amazon Bedrock or Vertex AI Gemini.
+- **Routing** is a locked, deterministic rule. The model never picks the outcome:
+
+```python
+if fraud_score > 0.70:      -> HUMAN_REVIEW   # fraud is checked first and overrides confidence
+elif confidence >= 0.85:    -> AUTO_APPROVE
+elif confidence >= 0.60:    -> HUMAN_REVIEW
+else:                       -> DENY
+```
+
+---
+
+## Status
+
+| Component | Framework | Cloud | LLM | Status |
+|---|---|---|---|---|
+| `core/` | none | none | provider abstraction | ✅ built and tested |
+| `mcp-servers/order_store`, `policy_store` | FastMCP | none | none | ✅ built and tested |
+| `orchestrations/langgraph_app` | LangGraph | **Azure** Container Apps | Azure OpenAI | ✅ deployed and smoke-tested |
+| `orchestrations/strands_app` | Strands Agents | **AWS** Lambda + API Gateway | Amazon Bedrock (Claude) | ✅ deployed and smoke-tested |
+| `orchestrations/adk_app` | Google ADK | **GCP** Cloud Run Jobs | Vertex AI Gemini | ✅ verified locally against Vertex · ⚠️ Cloud Run path not yet run end to end |
+| `orchestrations/crewai_app` | CrewAI | none | none | 🚧 stub |
+| `orchestrations/autogen_app` | AutoGen | none | none | 🚧 stub |
+| `evals/golden_set.jsonl` | none | none | none | 🚧 planned |
+| Cross-cloud A2A | none | none | none | 🚧 planned |
+
+Every orchestration runs **fully offline** with `RETURNS_MOCK_LLM=1`. You don't need a cloud
+account or an API key to try it.
+
+---
+
+## Architecture
+
+> 📐 **Full block diagram** (interface layer for each cloud, the LangGraph state machine, core, MCP,
+> LLM providers and audit): [`docs/architecture.md`](docs/architecture.md)
+
+```
+          ┌─────────────────────────────────────────────────────────┐
+          │  orchestrations/  langgraph · strands · adk · (crewai,  │
+          │  autogen) — same pipeline, expressed per framework      │
+          └──────────────┬──────────────────────────┬───────────────┘
+                         │ imports                  │ stdio MCP (subprocesses)
+               ┌─────────▼─────────┐      ┌─────────▼──────────────┐
+               │      core/        │      │ mcp-servers/           │
+               │ domain models     │      │  order-store  (orders, │
+               │ fraud scoring     │      │   customers, refunds)  │
+               │ routing (locked)  │      │  policy-store (rules,  │
+               │ providers.py ─────┼──┐   │   eligibility)         │
+               └───────────────────┘  │   └──────────┬─────────────┘
+                                      │              │
+              Anthropic · Azure OpenAI · Bedrock · Vertex    SQLite (synthetic)
+```
+
+The same architecture by deployment: each cloud runs one orchestration with that cloud's LLM and
+audit store, and all three share `core/` and the two MCP servers.
+
+<p align="center">
+  <img src="docs/returns_agent_architecture.png"
+       alt="Architecture: a return request goes to LangGraph on Azure Container Apps (Azure OpenAI, Table Storage audit), Strands on AWS Lambda (Bedrock, DynamoDB audit) or Google ADK on GCP Cloud Run (Vertex Gemini, audit not wired). All three import core/ (domain, routing, fraud scoring, policy engine, audit, providers) and call the shared FastMCP order-store and policy-store servers over stdio, which read SQLite synthetic data. CrewAI and AutoGen are placeholders."
+       width="720">
+</p>
+
+**Invariants the code relies on:**
+
+- `core/` imports **no** cloud SDK and **no** orchestration framework.
+- `core/providers.py` is the **only** place LLM/cloud SDKs are imported, lazily. Switching
+  providers means changing environment variables, not code.
+- Every orchestration reaches data **only** through the two MCP servers. No orchestration has its
+  own copy of the tool logic.
+- Each orchestration and MCP server has its **own** `uv` virtualenv.
+- Secrets come from each cloud's secret store or a managed identity, never from source or env
+  files.
+
+### What the framework comparison shows
+
+The routing gate is non-negotiable, and each framework enforces it differently:
+
+| Framework | How the gate is enforced | Can it be skipped? |
+|---|---|---|
+| **LangGraph** | A graph edge runs `route` → outcome node | No. The runtime can't skip a node |
+| **Google ADK** | A non-LLM sub-agent inside a `SequentialAgent` | No. There's no model in that step to forget it |
+| **Strands** | A prompt instruction to call a `route()` tool | **Yes.** It's compensated by a post-hoc audit invariant that fails loudly |
+
+See [`orchestrations/FRAMEWORK-COMPARISON.md`](orchestrations/FRAMEWORK-COMPARISON.md) for the
+full write-up, including cost profiles (one model call per request vs. a 5–6 turn agent loop).
+
+### Why LangGraph is the baseline: this workflow detects fraud and moves money
+
+A returns agent is a fraud target. A bad actor wants a refund approved without the checks that
+would catch them: return-rate abuse, repeat fraud flags, a brand-new account, a hard policy
+block. Every outcome either sends money out or pulls a person in. I wanted the first, reference
+implementation to be one where **the safety properties come from the structure of the program,
+not from a model following instructions.** LangGraph gives that, for these reasons:
+
+- **The fraud check can't be skipped.** The pipeline is a `StateGraph` with 11 nodes that map
+  one-to-one to the state machine in [`design/DESIGN.md`](design/DESIGN.md). `FraudCheck` sits
+  on a fixed edge before `ScoreConfidence` and `Route`, so every request that gets past policy is
+  fraud-scored. The runtime walks the edges, and no prompt, model output or customer-written
+  text in the return reason can reorder or skip them. A prompt-driven agent can only be *asked*
+  to run the fraud step. (Strands shows the cost: it needs a post-hoc audit invariant to catch a
+  model that skips or mis-reports the routing step.)
+- **The fraud override is code, not an LLM decision.** The `route` edge calls
+  `core.routing.route` directly. `fraud_score > 0.70` is checked **first** and forces human review
+  whatever the confidence, so even a model that is fooled into being 99% confident can't
+  auto-approve a high-fraud return. The only LLM call in the graph produces a confidence number.
+  It never chooses the outcome.
+- **Hard blocks are structural too.** `order_valid_edge` and `policy_edge` jump straight to
+  `deny`. An invalid order or a policy-blocked return never reaches confidence scoring, so no
+  combination of signals can approve it.
+- **Human review is a real pause.** Suspicious and borderline cases stop at the `human_review`
+  node via LangGraph's `interrupt_before`, backed by a checkpointer. The run resumes only when a
+  person approves (→ `IssueRefund`) or rejects (→ `Deny`), and the reviewer's note goes into the
+  determination's audit reasons. That is LangGraph's built-in pause-and-resume mechanism, not
+  hand-rolled control flow.
+- **The paused state can't be tampered with.** The checkpointer uses an explicit
+  deserialization allowlist of the `core.domain` types. That blocks the code-execution risk
+  LangGraph's docs warn about if an attacker can write to the checkpoint store. It also stops an
+  `Outcome` enum from quietly turning into a string after a library upgrade, in the field that
+  decides whether money moves.
+- **It's auditable and reproducible.** A fixed graph runs the same steps in the same order for
+  every request. That makes each determination easy to explain to a reviewer, disputing customer
+  or auditor. It also keeps the test suite deterministic: the 60-request synthetic set gives the
+  same outcome tally on every run.
+
+The trade-off: a graph is more rigid than a free-roaming agent, and adding a step means adding
+a node and its edges. For a fraud-sensitive, money-moving decision, that rigidity is the point.
+
+> **Current limit:** the checkpointer is the in-memory `MemorySaver`, so a paused review lives
+> only as long as the process. Durable checkpoint storage is deferred to a later deployment step
+> (see [`DECISIONS.md`](DECISIONS.md), "Human-in-the-loop gate via LangGraph interrupt_before").
+
+---
+
+## Quick start (offline, no cloud, no API key)
+
+Requires Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/<you>/cloud-agnostic-agentic-returns.git
+cd cloud-agnostic-agentic-returns
+
+# 1. Generate the synthetic SQLite store (deterministic, stdlib only)
+python3 data/generate_synthetic.py
+
+# 2. Pick an orchestration, e.g. LangGraph
+cd orchestrations/langgraph_app
+uv venv .venv && source .venv/bin/activate
+uv pip install -e . -e ../../core \
+  -e ../../mcp-servers/order_store -e ../../mcp-servers/policy_store pytest pytest-asyncio
+
+RETURNS_MOCK_LLM=1 python -m langgraph_app.main     # runs all 60 synthetic requests
+pytest tests/ -v
+```
+
+The same pattern works for `strands_app` and `adk_app`. Swap the folder and the module name.
+
+### Using a real LLM locally
+
+| Orchestration | Environment variables |
+|---|---|
+| LangGraph | `ANTHROPIC_API_KEY`, **or** `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_DEPLOYMENT` |
+| Strands | `ANTHROPIC_API_KEY` (agent loop and confidence) |
+| ADK | `GOOGLE_CLOUD_PROJECT` (+ optional `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_MODEL`) with `gcloud auth application-default login` |
+
+Start with `--limit 10` to keep the spend to cents. The provider refuses any model missing from
+the pricing table in `core/providers.py` rather than report its cost as $0.00.
+
+---
+
+## Deploying to a hyperscaler
+
+Each cloud has a self-contained runbook covering tools, account setup, IAM/permissions, model
+access, deploy, smoke test, teardown and cost:
+
+| Cloud | Runbook | What gets deployed | Command (from repo root) |
+|---|---|---|---|
+| **Azure** | [`deploy/azure/README.md`](deploy/azure/README.md) | LangGraph on Container Apps, Azure OpenAI, Table Storage audit | `AOAI_ACCOUNT=… AOAI_RG=… AOAI_DEPLOYMENT=… ACR=… ./deploy/azure/deploy.sh` |
+| **AWS** | [`deploy/aws/README.md`](deploy/aws/README.md) · [IAM setup](deploy/aws/iam-instructions.md) | Strands on Lambda (container image) + HTTP API, Bedrock, DynamoDB audit | `AWS_PROFILE=returns-agent ./deploy/aws/deploy.sh` |
+| **GCP** | [`deploy/gcp/README.md`](deploy/gcp/README.md) | ADK as a Cloud Run Job, Vertex AI Gemini, least-privilege service account | `PROJECT_ID=… ./deploy/gcp/deploy.sh` |
+
+Common patterns across all three:
+
+- **One image per cloud, built with the repo root as context.** Both MCP servers ship inside the
+  agent image and run as stdio subprocesses, so there is one deployable unit, not three.
+- **The synthetic database is generated during the image build**, so no binary is committed.
+- **No secrets in source.** Azure uses a Container Apps secret (managed identity is the
+  documented upgrade), AWS uses an IAM execution role, and GCP uses a service account through
+  Application Default Credentials.
+- **Every runbook ends with a teardown section.** The deployed endpoints have **no request
+  auth**, so send them synthetic data only.
+
+---
+
+## Repository layout
+
+```
+core/               Cloud- and framework-agnostic domain logic, fraud scoring, routing,
+                    and providers.py (Anthropic / Azure OpenAI / Bedrock / Vertex Gemini)
+mcp-servers/        order_store/ and policy_store/: FastMCP servers shared by all orchestrations
+orchestrations/     langgraph_app, strands_app, adk_app (built); crewai_app, autogen_app (stubs)
+deploy/             azure/  aws/  gcp/: Dockerfiles, IaC (Bicep / SAM), deploy scripts, runbooks
+data/               Synthetic data generator (orders, customers, policies, 60 return requests)
+docs/               architecture.md: Mermaid block diagram of the whole solution;
+                    returns_agent_architecture.png: per-cloud deployment diagram
+design/DESIGN.md    State machine, locked thresholds, and the 6-tool MCP contract
+DECISIONS.md        Architecture decision record: what, why, alternatives, blast radius
+FastMCP.md          Notes on building the MCP servers with FastMCP
+.github/workflows/  Path-filtered CI per component; a change to core/ re-tests every app
+```
+
+---
+
+## Design notes
+
+- **[`design/DESIGN.md`](design/DESIGN.md)** covers the state machine, the state
+  responsibilities and the 6-tool MCP contract (`get_order`, `get_customer_history`,
+  `create_refund`, `get_policy`, `check_return_window`, `evaluate_policy`).
+- **[`DECISIONS.md`](DECISIONS.md)** has 35+ decision entries: why fraud overrides confidence,
+  why fraud scoring isn't an LLM, why stdio MCP over HTTP, how Strands' skippable gate is
+  compensated, least-privilege IAM on AWS, and the silent-failure bugs only a live deploy
+  surfaced. Each entry covers what was built, why, the alternatives, the blast radius and a
+  plain-language summary.
+- **`create_refund` is the only state-changing tool.** The whole write and security boundary is
+  concentrated there, and it records a refund receipt without mutating order data.
+
+---
+
+## Contributing
+
+The CrewAI and AutoGen orchestrations, the labeled eval golden set and cross-cloud
+agent-to-agent calls are open. A new orchestration must implement the same state machine,
+call `core/` for logic, reach data only through the MCP servers, and keep the routing gate
+deterministic. See [`CLAUDE.md`](CLAUDE.md) for the conventions and code-commenting standard.
+
+---
+
+*All data in this repository is synthetic. Cloud resources you deploy from it are billed to
+your own accounts. Use the teardown steps in each runbook.*

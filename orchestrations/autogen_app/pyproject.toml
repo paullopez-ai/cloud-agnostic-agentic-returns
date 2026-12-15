@@ -1,0 +1,17 @@
+# ============================================================================
+# orchestrations/autogen_app/pyproject.toml
+# ----------------------------------------------------------------------------
+# One of five orchestration apps — this one uses Microsoft's AutoGen
+# (conversational multi-agent framework). Same return-decision state machine as
+# the others (design/DESIGN.md). Business logic still comes from returns-core.
+# ============================================================================
+
+[project]
+name = "returns-autogen"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "pyautogen>=0.2",  # Microsoft AutoGen framework (verify exact package name on build day)
+                       #   docs: https://microsoft.github.io/autogen/
+    "returns-core",    # shared logic; installed via `uv pip install -e ../../core`
+]

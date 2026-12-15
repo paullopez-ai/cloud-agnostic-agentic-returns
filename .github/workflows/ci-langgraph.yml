@@ -1,0 +1,51 @@
+# ============================================================================
+# CI for the LangGraph orchestration. GitHub Actions runs this automatically on push /
+# PR. It installs the app + shared core in an isolated uv venv and runs pytest.
+#   GitHub Actions docs: https://docs.github.com/actions
+# ============================================================================
+name: CI — LangGraph
+
+# "on" declares WHAT triggers this workflow.
+on:
+  workflow_dispatch:        # lets us trigger it by hand from the Actions tab / gh CLI
+  push:
+    # PATH FILTER: only run when THIS app or the shared core changes. This keeps
+    # CI fast — a change to another app won't needlessly run this suite.
+    paths:
+      - 'orchestrations/langgraph_app/**'
+      - 'core/**'           # core is shared, so its changes must re-test this app too
+  pull_request:
+    paths:
+      - 'orchestrations/langgraph_app/**'
+      - 'core/**'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest              # the VM image GitHub gives us
+    steps:
+      - uses: actions/checkout@v4       # step 1: check out the repo code
+      - uses: astral-sh/setup-uv@v2     # step 2: install uv (fast Python package manager)
+      # The synthetic SQLite DB is a GENERATED artifact (it is .gitignored — see
+      # data/generate_synthetic.py), so a fresh CI checkout does not have it. We
+      # rebuild it here. The generator is stdlib-only, seeded (RANDOM_SEED=42), and
+      # anchored to a fixed date, so it reproduces the SAME 60-request dataset every
+      # run — which the end-to-end test (all 60 requests) depends on.
+      - name: Generate synthetic data
+        run: python3 data/generate_synthetic.py
+      - name: Install and test
+        # "|" starts a multi-line shell block. Each app gets its OWN venv so
+        # framework deps never collide across apps.
+        run: |
+          cd orchestrations/langgraph_app
+          uv venv .venv
+          source .venv/bin/activate
+          # -e . = this app (editable); -e ../../core = shared core (editable).
+          # Day 4: the app reaches its tools over MCP, and its client SPAWNS the two
+          # servers as subprocesses (`sys.executable -m order_store.main` / policy).
+          # So the two server packages must be installed into THIS venv too, or the
+          # spawn fails with ModuleNotFoundError. pytest + pytest-asyncio are added
+          # because the app venv doesn't include the root dev tools.
+          uv pip install -e . -e ../../core \
+            -e ../../mcp-servers/order_store -e ../../mcp-servers/policy_store \
+            pytest pytest-asyncio
+          pytest tests/ -v

@@ -1,0 +1,41 @@
+# ============================================================================
+# mcp-servers/order_store/pyproject.toml
+# ----------------------------------------------------------------------------
+# The "order-store" MCP server. MCP (Model Context Protocol) is an open standard
+# that lets an agent call tools over a well-defined interface instead of calling
+# functions directly. This server exposes 3 of our 6 tools — get_order,
+# get_customer_history, create_refund (see design/DESIGN.md section 3a).
+#
+# All five orchestrations reach order/customer data ONLY through this server, so
+# the tool logic exists in exactly one place.
+#   MCP docs:     https://modelcontextprotocol.io/
+#   FastMCP docs: https://gofastmcp.com/
+# ============================================================================
+
+# A build backend is required for `uv pip install -e .` to produce an importable
+# package. setuptools is the stdlib-adjacent default; same pattern as the apps.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "returns-order-store"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=2.3",   # high-level MCP server/client framework
+                      #   docs: https://gofastmcp.com/
+    "returns-core",   # shared domain models; installed via `uv pip install -e ../../core`
+]
+
+# --- Package layout ----------------------------------------------------------
+# The server's modules (server.py, main.py) sit directly in THIS folder, but we
+# want them importable under the `order_store` name (so `python -m order_store.main`
+# and `from order_store.server import mcp` work, matching the Dockerfile CMD). The
+# package-dir mapping says "the import package `order_store` IS this directory" —
+# the same trick core/ and the orchestrations use. `tests` is left out of the wheel.
+[tool.setuptools]
+packages = ["order_store"]
+
+[tool.setuptools.package-dir]
+order_store = "."

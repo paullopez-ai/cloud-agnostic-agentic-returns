@@ -1,0 +1,58 @@
+# ============================================================================
+# orchestrations/langgraph_app/pyproject.toml
+# ----------------------------------------------------------------------------
+# One of five orchestration apps. Each app implements the SAME return-decision
+# state machine (see design/DESIGN.md) using a DIFFERENT framework, so we can
+# compare them fairly. This one uses LangGraph.
+#
+# Notice how small this file is: the only real dependency is the framework
+# itself plus returns-core. All business logic comes from core/ — the app just
+# wires core's functions into the framework's graph/agent abstractions.
+# ============================================================================
+
+# A build backend is required for `uv pip install -e .` to produce an importable
+# package. setuptools is the stdlib-adjacent default; nothing exotic needed here.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "returns-langgraph"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph>=0.4",   # graph-based agent orchestration
+                        #   docs: https://langchain-ai.github.io/langgraph/
+    "returns-core",     # our shared logic; resolved locally via `uv pip install -e ../../core`
+    "structlog>=24",    # structured logging in the nodes (same lib core.audit uses)
+                        #   docs: https://www.structlog.org/en/stable/
+    "fastmcp>=2.3",     # Day 4: MCP CLIENT — the app now reaches its tools over MCP
+                        #   docs: https://gofastmcp.com/
+    # The two MCP SERVER packages are also installed (editable) into this venv so
+    # the client can spawn them as subprocesses with THIS interpreter
+    # (`sys.executable -m order_store.main`). They are resolved by local path at
+    # install time, not from an index:
+    #   uv pip install -e ../../mcp-servers/order_store -e ../../mcp-servers/policy_store
+    "returns-order-store",
+    "returns-policy-store",
+    # Day 5: HTTP entrypoint (server.py) so Azure Container Apps ingress can reach
+    # the agent. FastAPI builds the app; uvicorn is the ASGI server that runs it.
+    "fastapi>=0.110",   # docs: https://fastapi.tiangolo.com/
+    "uvicorn>=0.29",    # docs: https://www.uvicorn.org/
+    # Day 5: app-side audit sink -> Azure Table Storage (azure_audit.py). This cloud
+    # SDK is imported ONLY here in the app, never in core/ (CLAUDE.md constraint).
+    "azure-data-tables>=12.5",  # docs: https://learn.microsoft.com/python/api/overview/azure/data-tables-readme
+]
+
+# --- Package layout ----------------------------------------------------------
+# The app's modules (state.py, graph.py, nodes.py, ...) sit directly in THIS
+# folder, but we want them importable under the `langgraph_app` name (so
+# `python -m langgraph_app.main` and `from langgraph_app import graph` work, and
+# match what the Dockerfiles run). The package-dir mapping says "the import
+# package `langgraph_app` IS this directory" — the same trick core/ uses. The
+# `tests` package is intentionally left out of the shipped wheel.
+[tool.setuptools]
+packages = ["langgraph_app"]
+
+[tool.setuptools.package-dir]
+langgraph_app = "."

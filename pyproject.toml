@@ -1,0 +1,42 @@
+# ============================================================================
+# ROOT pyproject.toml — developer tooling ONLY (not an installable app)
+# ----------------------------------------------------------------------------
+# A pyproject.toml is Python's standard project-config file (PEP 621). This one
+# sits at the repo root and exists purely to give every developer the same
+# linting/formatting/testing tools. It does NOT contain the returns-agent
+# application code — that lives in core/, orchestrations/, and mcp-servers/,
+# each of which has its OWN pyproject.toml and its own virtualenv.
+#
+# Docs: https://packaging.python.org/en/latest/guides/writing-pyproject-toml/
+# ============================================================================
+
+[project]
+name = "returns-agent-dev"   # the "dev" suffix signals this is tooling, not the shipped package
+version = "0.1.0"
+requires-python = ">=3.12"   # we rely on 3.12+ language features; CI pins the same floor
+
+# Optional dependency groups. Installed on demand with:  uv pip install -e ".[dev]"
+# The "-e" means "editable" and ".[dev]" means "this folder, plus the [dev] extras below".
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.4",            # fast linter + formatter (replaces flake8/black/isort)
+    "pytest>=8",            # test runner used across the whole monorepo
+    "pytest-asyncio>=0.23", # lets pytest run "async def" tests (agents are async-heavy)
+]
+
+# Without this, setuptools tries to auto-discover packages at the repo root and
+# fails because it sees core/, orchestrations/, deploy/, etc. as competing
+# top-level packages. We ship NO importable package from the root, so we tell
+# setuptools explicitly: there is nothing here to package.
+# See: https://setuptools.pypa.io/en/latest/userguide/package_discovery.html
+[tool.setuptools]
+packages = []
+
+# Ruff configuration — applies repo-wide.
+[tool.ruff]
+line-length = 100                # max line width before ruff flags it
+select = ["E", "F", "I"]         # E=pycodestyle errors, F=pyflakes bugs, I=import sorting
+
+# Pytest configuration — applies repo-wide.
+[tool.pytest.ini_options]
+asyncio_mode = "auto"            # treat every "async def test_*" as an async test automatically

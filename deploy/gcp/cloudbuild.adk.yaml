@@ -1,0 +1,31 @@
+# ============================================================================
+# deploy/gcp/cloudbuild.adk.yaml — Cloud Build config for the ADK image
+# ----------------------------------------------------------------------------
+# Builds deploy/gcp/Dockerfile.adk with the REPO ROOT as context and pushes the
+# result to Artifact Registry. Invoked by deploy.sh:
+#   gcloud builds submit --config deploy/gcp/cloudbuild.adk.yaml \
+#     --substitutions _IMAGE=<region>-docker.pkg.dev/<project>/<repo>/adk:latest .
+#
+# Why a config file rather than `gcloud builds submit --tag`: --tag only works
+# with a file literally named `Dockerfile` at the context root, and this repo
+# keeps one Dockerfile per cloud under deploy/<cloud>/.
+#   Cloud Build config: https://cloud.google.com/build/docs/build-config-file-schema
+#   Substitutions:      https://cloud.google.com/build/docs/configuring-builds/substitute-variable-values
+# ============================================================================
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "deploy/gcp/Dockerfile.adk", "-t", "${_IMAGE}", "."]
+
+# Listing the image here makes Cloud Build push it after the steps succeed and
+# record it in the build's results.
+images:
+  - "${_IMAGE}"
+
+substitutions:
+  _IMAGE: "" # required; supplied by deploy.sh
+
+options:
+  # Fail the build if a substitution is unused or missing, instead of silently
+  # building with an empty tag.
+  substitutionOption: MUST_MATCH
+  logging: CLOUD_LOGGING_ONLY

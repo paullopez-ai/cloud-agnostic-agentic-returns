@@ -1,0 +1,17 @@
+# ============================================================================
+# orchestrations/crewai_app/pyproject.toml
+# ----------------------------------------------------------------------------
+# One of five orchestration apps — this one uses CrewAI (role/agent "crews").
+# Same return-decision state machine as the others (design/DESIGN.md).
+# Business logic still comes entirely from returns-core.
+# ============================================================================
+
+[project]
+name = "returns-crewai"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "crewai>=0.60",   # multi-agent "crew" orchestration framework
+                      #   docs: https://docs.crewai.com/
+    "returns-core",   # shared logic; installed via `uv pip install -e ../../core`
+]

@@ -1,0 +1,39 @@
+# ============================================================================
+# CI for the shared core/ package — the "trigger all suites" workflow.
+# ----------------------------------------------------------------------------
+# Because EVERY orchestration depends on core/, a change to core/ must re-test
+# all five apps. We do that with a build MATRIX: one job per app, run in
+# parallel. This keeps the guarantee ("core changes can't silently break an
+# app") while staying fast.
+#   Matrix docs: https://docs.github.com/actions/using-jobs/using-a-matrix-for-your-jobs
+# ============================================================================
+name: CI — Core (triggers all suites)
+
+on:
+  workflow_dispatch:          # allow manual runs from the Actions tab / gh CLI
+  push:
+    paths:
+      - 'core/**'             # only fire when the shared core actually changes
+  pull_request:
+    paths:
+      - 'core/**'
+
+jobs:
+  test-all:
+    runs-on: ubuntu-latest
+    strategy:
+      # The matrix expands this job into 5 parallel jobs, one per "app" value.
+      # ${{ matrix.app }} below is substituted with each name in turn.
+      matrix:
+        app: [langgraph_app, strands_app, adk_app, crewai_app, autogen_app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v2
+      - name: Test ${{ matrix.app }}
+        run: |
+          cd orchestrations/${{ matrix.app }}
+          uv venv .venv
+          source .venv/bin/activate
+          # Install this app + the (just-changed) core, plus test tools, then run.
+          uv pip install -e . -e ../../core pytest pytest-asyncio
+          pytest tests/ -v

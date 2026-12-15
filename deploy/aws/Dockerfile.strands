@@ -1,0 +1,96 @@
+# ============================================================================
+# AWS Lambda container image for the "strands_app" orchestration (Day 7).
+# ----------------------------------------------------------------------------
+# IMPORTANT: build with the REPO ROOT as context, because this image needs files
+# from core/, orchestrations/ AND mcp-servers/ — three different parts of the
+# tree (CLAUDE.md: "Dockerfiles always use the repo root as build context"):
+#
+#   docker build -f deploy/aws/Dockerfile.strands \
+#     -t <acct>.dkr.ecr.us-east-1.amazonaws.com/returns/strands:latest .
+#
+# In practice `deploy/aws/deploy.sh` calls `sam build`, which reads the Metadata
+# block in template.yaml and runs this file for you.
+#
+# REWRITTEN 2026-08-05. The previous version was a plain
+# `python:3.12-slim` image with `CMD ["python","-m","strands_app.main"]`. It
+# built successfully and could never have worked on Lambda, for two independent
+# reasons — both silent until deploy:
+#   1. It had no Lambda Runtime Interface Client, so Lambda had nothing to
+#      invoke. A Lambda image must SERVE the Runtime API, not run a script and
+#      exit. (main.py is a batch runner that processes 60 requests and stops.)
+#   2. It never COPYed mcp-servers/. strands_app/mcp_client.py spawns the MCP
+#      servers as SUBPROCESSES over stdio (`python -m order_store.main`), so the
+#      container would have started and then failed at the first tool call.
+#
+#   Lambda images: https://docs.aws.amazon.com/lambda/latest/dg/python-image.html
+#   Dockerfile:    https://docs.docker.com/reference/dockerfile/
+# ============================================================================
+
+# AWS's official Python base image. Unlike python:3.12-slim it already contains
+# the Runtime Interface Client (awslambdaric) and the correct entrypoint, so the
+# handler is wired to the Lambda Runtime API with no extra plumbing.
+#
+# PLATFORM MUST MATCH template.yaml's `Architectures:` value. A mismatch produces
+# the most confusing Lambda error there is — the function fails with "exec format
+# error" at INVOKE time, long after a completely successful build, push and
+# deploy. This tag is x86_64 to match both the template and the x86 build host;
+# switching to Graviton means changing BOTH this tag (to ...:3.12-arm64) and the
+# template, together. See the cost note in template.yaml's Architectures block.
+FROM public.ecr.aws/lambda/python:3.12
+
+# LAMBDA_TASK_ROOT is the base image's own convention (/var/task) and is on
+# sys.path by default — so `strands_app.aws_lambda.handler` resolves without any
+# PYTHONPATH fiddling.
+WORKDIR ${LAMBDA_TASK_ROOT}
+
+# --- Source layout ----------------------------------------------------------
+# Ordered least-changing first, so a code edit does not invalidate the slower
+# dependency-install layers below.
+#   Docker layer caching: https://docs.docker.com/build/cache/
+COPY core/ ./core/
+# BOTH MCP servers. mcp_client.py spawns them over stdio with THIS interpreter,
+# so they must be importable inside the image — they are NOT network services
+# and must not be deployed as separate Lambdas. Copying only one is exactly the
+# bug the previous version of this file shipped.
+COPY mcp-servers/order_store/ ./order_store/
+COPY mcp-servers/policy_store/ ./policy_store/
+# The synthetic dataset the MCP servers read. All data is synthetic (CLAUDE.md);
+# a real deployment would point these at a managed datastore instead.
+COPY data/ ./data/
+COPY orchestrations/strands_app/ ./strands_app/
+
+# --- Dependencies -----------------------------------------------------------
+# NOT editable installs (`-e`). An editable install leaves the package as a link
+# to source plus a .pth file: fine locally, fragile on Lambda's read-only
+# filesystem and awkward for the import path. A regular install copies the
+# package into site-packages, which is what a deployed artifact wants.
+# `--no-cache-dir` keeps pip's cache out of the image layer.
+RUN pip install --no-cache-dir ./core \
+ && pip install --no-cache-dir ./order_store \
+ && pip install --no-cache-dir ./policy_store \
+ && pip install --no-cache-dir ./strands_app
+
+# --- Build the synthetic dataset INSIDE the image ----------------------------
+# `.dockerignore` deliberately excludes data/synthetic/returns.db so the host's
+# copy is never uploaded or shipped. That was always the intent — but nothing
+# regenerated it here, so the first deployed image contained NO DATABASE AT ALL
+# and every order lookup failed in production after passing every local test
+# (DECISIONS #35). This line is what makes the .dockerignore comment true.
+#
+# The generator is stdlib-only and deterministic (fixed seed), so the image is
+# reproducible and this adds no dependencies. All data is synthetic (CLAUDE.md).
+RUN python data/generate_synthetic.py
+
+# --- Tell the MCP servers where the database is ------------------------------
+# NOT optional, and not a convenience. Both MCP servers otherwise locate the DB
+# by walking up from their own __file__ — correct for the repo layout
+# (mcp-servers/order_store/server.py), wrong here, because the COPY steps above
+# flatten that to /var/task/order_store/. One level shallower means they resolve
+# to /var instead of /var/task. Stating the path removes the dependence on a
+# directory shape that only exists in the repo.
+ENV RETURNS_DB_PATH=${LAMBDA_TASK_ROOT}/data/synthetic/returns.db
+
+# The handler is named by template.yaml's ImageConfig.Command
+# (`strands_app.aws_lambda.handler`), NOT here — so the same image can serve a
+# different entry point without a rebuild. This CMD is the local default only.
+CMD ["strands_app.aws_lambda.handler"]

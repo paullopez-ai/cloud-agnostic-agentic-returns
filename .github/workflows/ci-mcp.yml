@@ -1,0 +1,37 @@
+# ============================================================================
+# CI for the two MCP servers (order-store, policy-store).
+# ----------------------------------------------------------------------------
+# Uses a build MATRIX to test both servers in parallel — same pattern as
+# ci-core.yml. Fires when either MCP server or the shared core changes.
+#   Matrix docs: https://docs.github.com/actions/using-jobs/using-a-matrix-for-your-jobs
+# ============================================================================
+name: CI — MCP Servers
+
+on:
+  workflow_dispatch:          # allow manual runs
+  push:
+    paths:
+      - 'mcp-servers/**'
+      - 'core/**'             # core is shared, so re-test the servers when it changes
+  pull_request:
+    paths:
+      - 'mcp-servers/**'
+      - 'core/**'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      # Expands into two parallel jobs, one per server folder name.
+      matrix:
+        server: [order_store, policy_store]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v2
+      - name: Test ${{ matrix.server }}
+        run: |
+          cd mcp-servers/${{ matrix.server }}
+          uv venv .venv
+          source .venv/bin/activate
+          uv pip install -e . -e ../../core pytest pytest-asyncio
+          pytest tests/ -v
