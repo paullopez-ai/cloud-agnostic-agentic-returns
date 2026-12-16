@@ -1,5 +1,9 @@
 # cloud-agnostic-agentic-returns
 
+> 📖 **Read the article first:** this reference design is written up in
+> [Three Frameworks, One Rule That Was Not Allowed to Bend](https://www.paullopez.ai/articles/three-frameworks-one-rule-that-was-not-allowed-to-bend),
+> which walks through the why behind the architecture before you dive into the code.
+
 **A retail returns & refunds agent, built several ways on purpose.** Given a customer's return
 request, the agent checks the order, applies the store's return policy, scores the request for
 fraud, asks an LLM how confident it is that the return is legitimate, and then makes one of three
